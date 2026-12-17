@@ -87,8 +87,10 @@ case $data in
 esac
 if [[ $action != uninstall ]]; then
   if $pikvm; then
-    mounted=$(findmnt -nr -M "$data" -o UUID) || fail "Missing data mount: $data"
-    [[ $mounted =~ ^[a-fA-F0-9-]+$ && ( -z $uuid || $mounted == "$uuid" ) ]] || fail 'Missing or wrong filesystem UUID.'
+    # Stacked mounts of the same filesystem report one line each.
+    mounted=$(findmnt -nr -M "$data" -o UUID | sort -u) || fail "Missing data mount: $data"
+    [[ $mounted =~ ^[a-fA-F0-9-]+$ ]] || fail "Data mount $data must be exactly one filesystem with a UUID (found: ${mounted//$'\n'/, })."
+    [[ -z $uuid || $mounted == "$uuid" ]] || fail "Data mount $data has UUID $mounted, expected $uuid."
     uuid=$mounted
   fi
   parent=$data
