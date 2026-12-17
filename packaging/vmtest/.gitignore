@@ -1,0 +1,6 @@
+*.qcow2
+disk
+console
+share/
+vmrun.log
+vmresult*.txt

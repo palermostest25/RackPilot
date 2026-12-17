@@ -12,7 +12,7 @@ demo: build
 test: web
 	go vet ./...
 	go test ./...
-	shellcheck packaging/*.sh internal/fleet/install/unix.sh
+	shellcheck packaging/*.sh packaging/vmtest/*.sh internal/fleet/install/unix.sh
 	bash packaging/test.sh
 release: web
 	bash packaging/release.sh

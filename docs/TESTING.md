@@ -44,7 +44,26 @@ The full requirement-to-test mapping is in [REQUIREMENTS.md](REQUIREMENTS.md). I
 
 ## Disposable VM test (Linux packaging)
 
-`install.sh` was exercised end to end in a throwaway **Debian 13 (amd64) QEMU VM** with no network, a separate virtual data disk mounted by UUID, and a **read-only root filesystem set in fstab** to mimic PiKVM. The VM is discarded after the run (`snapshot=on`). See "Latest results" below.
+`install.sh` was exercised end to end in a throwaway **Debian 13 (amd64) QEMU VM** with no network, a separate virtual data disk mounted by UUID, and a **read-only root filesystem set in fstab** to mimic PiKVM. The VM is discarded after the run (`snapshot=on`). The harness is in [`packaging/vmtest`](../packaging/vmtest/README.md).
+
+**Latest result (v0.1.0 release candidate, 2026-12-17): 38 passed, 0 failed.**
+
+| Step | Checks passed |
+|---|---|
+| prep | data disk formatted and mounted by UUID; journald volatile; root set read-only in fstab |
+| install (`--pikvm`, root read-only at boot) | root read-only before; preflight; install; root restored to read-only; service enabled and active; `/readyz`; UI served; setup token mode 0600; database owned by `rackpilot`; process runs as `rackpilot` |
+| after reboot | root still read-only; started at boot without login; `/readyz` |
+| crash | `kill -9` → systemd restarted it with a new PID |
+| missing mount | drive absent (mount unit masked) → service refused to start; no database created on the root filesystem; the binary's own `-require-mount` guard also refused; recovered after the drive returned |
+| upgrade | upgrade to v2; new version active; root read-only afterwards; rollback to v1; old version active; `/readyz`; `reconfigure --listen` rewrote the unit and moved the port, and moved back; a plain-HTTP non-loopback origin was rejected |
+| uninstall | unit removed; data and metadata retained; root read-only |
+
+The VM runs found and fixed two real installer bugs before release:
+
+- the unit's UUID mount check ran inside `PrivateDevices=true` and could never resolve `UUID=`, so the service never started on a UUID data mount;
+- upgrade/rollback/reconfigure failed when the data filesystem was mounted twice (stacked mounts).
+
+They also showed that a short `x-systemd.device-timeout` can lose a slow USB drive at boot, so the PiKVM guide no longer recommends one.
 
 ## Performance
 
