@@ -1,0 +1,95 @@
+import { expect, test, type Page } from "@playwright/test";
+
+const pages: [string, string][] = [
+  ["overview", "Overview"],
+  ["systems", "Systems"],
+  ["ups", "UPS & outlets"],
+  ["proxmox", "Proxmox"],
+  ["agents", "Agents"],
+  ["schedules", "Schedules"],
+  ["activity", "Activity"],
+  ["energy", "Energy"],
+  ["notifications", "Notifications"],
+  ["settings", "Settings"],
+  ["setup", "Setup guide"],
+];
+
+function watch(page: Page) {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (m) => {
+    if (m.type() === "error") errors.push(m.text());
+  });
+  page.on("response", (r) => {
+    if (r.status() >= 400) errors.push(`${r.status()} ${r.url()}`);
+  });
+  return errors;
+}
+
+test("every screen renders without errors or horizontal overflow", async ({ page }) => {
+  const errors = watch(page);
+  for (const [hash, title] of pages) {
+    await page.goto("/#" + hash);
+    await expect(page.locator("h1")).toHaveText(title);
+    const width = await page.evaluate(() => document.documentElement.scrollWidth);
+    expect(width, `${hash} overflows`).toBeLessThanOrEqual(page.viewportSize()!.width);
+  }
+  expect(errors).toEqual([]);
+});
+
+test("demo starts in monitor mode with simulated data labelled", async ({ page }) => {
+  await page.goto("/#overview");
+  await expect(page.getByText("Monitor mode")).toBeVisible();
+  await expect(page.locator("header .badge", { hasText: "Demo" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /Systems/ })).toBeVisible();
+  await expect(page.getByText(/UPS telemetry is stale \(last good 0001/)).toHaveCount(0);
+});
+
+test("dry-run shutdown plan from the inventory issues no live command", async ({ page }) => {
+  page.on("dialog", (d) => d.dismiss());
+  await page.goto("/#systems");
+  const row = page.locator("tr", { hasText: "Build runner" });
+  await row.getByRole("checkbox").check();
+  await page.getByRole("button", { name: "Preview plan" }).click();
+  await expect(page.getByText(/Plan · shutdown/)).toBeVisible();
+  await expect(page.getByRole("button", { name: /Simulate shutdown now/ })).toBeDisabled();
+  await page.getByRole("button", { name: "Run dry test" }).click();
+  await expect(page).toHaveURL(/#activity/);
+  await expect(page.getByText(/shutdown · dry run/).first()).toBeVisible();
+});
+
+test("arming requires typing ARM, then the header shows it", async ({ page }) => {
+  await page.goto("/#settings");
+  const arm = page.getByRole("checkbox", { name: /Automation master switch/ });
+  await arm.check();
+  let asked = "";
+  page.once("dialog", (d) => {
+    asked = d.message();
+    d.accept("nope");
+  });
+  await page.getByRole("button", { name: "Save settings" }).click();
+  await expect.poll(() => asked).toContain("Type ARM");
+  await expect(page.locator("header .badge", { hasText: "Monitor mode" })).toBeVisible();
+  page.once("dialog", (d) => d.accept("ARM"));
+  await page.getByRole("button", { name: "Save settings" }).click();
+  await expect(page.locator("header .badge", { hasText: "Automation armed" })).toBeVisible();
+  // Emergency stop disarms immediately.
+  page.once("dialog", (d) => d.accept());
+  await page.getByRole("button", { name: "Emergency stop" }).click();
+  await expect(page.locator("header .badge", { hasText: "Monitor mode" })).toBeVisible();
+});
+
+test("startup guidance renders validated Wake-on-LAN commands", async ({ page }) => {
+  await page.goto("/#systems");
+  const row = page.locator("tr", { hasText: "Compute 01" });
+  await row.locator("summary", { hasText: "Compute 01" }).click();
+  await row.getByText(/Startup guidance/).click();
+  const nic = row.getByLabel("Interface name");
+  await nic.fill("eno1; rm");
+  await expect(row.getByText(/Use letters, digits/)).toBeVisible();
+  await expect(row.locator("pre", { hasText: "ethtool" })).toHaveCount(0);
+  await nic.fill("eno1");
+  await expect(row.locator("pre", { hasText: "sudo ethtool -s eno1 wol g" })).toBeVisible();
+  await expect(row.locator("pre", { hasText: "post-up /usr/sbin/ethtool -s eno1 wol g" })).toBeVisible();
+  await expect(row.getByText(/AC-loss restore runs only when AC power/)).toBeVisible();
+});

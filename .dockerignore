@@ -1,0 +1,4 @@
+**
+!dist/
+!dist/rackpilot-linux-amd64.tar.gz
+!dist/rackpilot-linux-arm64.tar.gz

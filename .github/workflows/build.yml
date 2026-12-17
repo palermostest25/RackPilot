@@ -1,0 +1,157 @@
+name: Test and package
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*.*.*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build UI and run tests
+        run: |
+          make test
+          go test -race ./...
+          go mod verify
+          npm --prefix web audit --audit-level=high
+          go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+      - name: Browser tests
+        working-directory: web
+        run: |
+          npx playwright install --with-deps chromium
+          npm test
+      - name: Build and verify Linux archives and agent binaries
+        run: |
+          export VERSION=dev
+          if [[ $GITHUB_REF_TYPE == tag ]]; then
+            [[ $GITHUB_REF_NAME =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+            VERSION=$GITHUB_REF_NAME
+          fi
+          bash packaging/release.sh
+          (cd dist && sha256sum -c SHA256SUMS)
+          for arch in amd64 arm64 armv7; do
+            mkdir "$RUNNER_TEMP/$arch"
+            tar -C "$RUNNER_TEMP/$arch" -xzf "dist/rackpilot-linux-$arch.tar.gz"
+            (cd "$RUNNER_TEMP/$arch" && sha256sum --strict -c SHA256SUMS)
+          done
+          "$RUNNER_TEMP/amd64/rackpilot" -self-test
+      - name: Dependency licenses
+        run: |
+          CGO_ENABLED=0 go run github.com/google/go-licenses/v2@v2.0.1 report ./... >dist/go-licenses.csv
+          npm --prefix web sbom --sbom-format cyclonedx >dist/web.cdx.json
+          (cd dist && sha256sum go-licenses.csv web.cdx.json >>SHA256SUMS)
+      - name: Exercise non-root Docker installation and persistent state
+        run: |
+          docker build -t rackpilot:test .
+          sudo bash packaging/test-docker.sh rackpilot:test
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rackpilot
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+
+  test-arm64:
+    # Native execution on 64-bit ARM (the PiKVM V4 / Pi 4 64-bit class).
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Unit and integration tests (race detector)
+        run: |
+          mkdir -p web/dist && touch web/dist/.gitkeep
+          go test -race ./...
+      - name: Measure idle fleet simulation
+        run: RACKPILOT_PERF=60 go test -run FleetPerformance -v ./internal/server/
+
+  test-armv7:
+    # 32-bit ARM userland (older PiKVM OS images) under QEMU user emulation.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: docker/setup-qemu-action@v4
+        with:
+          platforms: arm
+      - name: Unit and integration tests on linux/arm (GOARM=7, emulated)
+        env:
+          GOOS: linux
+          GOARCH: arm
+          GOARM: "7"
+          CGO_ENABLED: "0"
+        run: |
+          mkdir -p web/dist && touch web/dist/.gitkeep
+          go test -timeout 30m ./...
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [test, test-arm64, test-armv7]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      packages: write
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: rackpilot
+          path: dist/
+      - run: cd dist && sha256sum --strict -c SHA256SUMS
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Determine image name
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >>"$GITHUB_ENV"
+      - uses: docker/build-push-action@v7
+        id: image
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          tags: |
+            ${{ env.IMAGE }}:${{ github.ref_name }}
+            ${{ env.IMAGE }}:latest
+          build-args: VERSION=${{ github.ref_name }}
+          push: true
+          sbom: true
+          provenance: mode=max
+      - name: Publish checksummed release and image digest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+            --notes "Container: $IMAGE@$DIGEST" dist/*

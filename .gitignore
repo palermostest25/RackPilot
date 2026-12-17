@@ -1,0 +1,12 @@
+.private/
+/web/node_modules/
+/web/dist/*
+!/web/dist/.gitkeep
+/dist/
+/bin/
+*.db
+*.db-wal
+*.db-shm
+/coverage.*
+/web/test-results/
+/web/playwright-report/
