@@ -202,7 +202,9 @@ write_unit() {
   mount_check=''
   if [[ -n $uuid ]]; then
     mount_flag=-require-mount
-    mount_check="ExecStartPre=$(command -v findmnt) -n -M $data -S UUID=$uuid -O rw"
+    # "+" runs only this check outside the sandbox: PrivateDevices hides
+    # /dev/disk/by-uuid, which findmnt needs to resolve UUID=.
+    mount_check="ExecStartPre=+$(command -v findmnt) -n -M $data -S UUID=$uuid -O rw"
   fi
   cat >"$unit" <<UNIT
 [Unit]

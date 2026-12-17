@@ -54,6 +54,7 @@ Measured on an x86-64 development container (Xeon, shared). These are **not** Pi
 |---|---|
 | Fleet simulation: 10 hosts, 50 guests, 2 UPSs, 120 s idle (`TestFleetPerformance`) | 0.14 % of one core, Go heap 2.0 MiB, test-process RSS ≈ 22 MiB |
 | Shutdown plan for 60 systems | 0.69 ms to build |
+| Fleet simulation on **native arm64** (GitHub `ubuntu-24.04-arm`, Neoverse class, 60 s idle) | 0.067 % of one core, Go heap 2.7 MiB, test-process RSS ≈ 21 MiB, plan for 60 systems in 0.21 ms |
 | Real binary, non-demo, ext4 data dir, idle 120 s | 0.06 % of one core, RSS ≈ 17.5 MiB, **0 bytes written** (telemetry is batched every 5 min) |
 | Demo mode (simulated fleet) | RSS ≈ 18 MiB |
 | Binary sizes (linux/amd64, stripped) | controller 14.3 MiB (UI embedded), agent 6.8 MiB, NUT helper 5.8 MiB; release bundle ≈ 28 MiB including all agent binaries |
