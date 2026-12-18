@@ -17,6 +17,9 @@ Hardware status refers to end-to-end power operations. A read-only connection ch
 | Review before atomic schedule, plug, optional outage and master activation | `internal/server/routine.go` | `TestSimpleRoutine`, Playwright | simulated |
 | Agent installer using direct HTTPS with a self-signed controller | `internal/fleet/install.go`, `cmd/agent` | `TestSelfSignedInstaller` | tested on Linux with a TLS fixture, **hw** |
 | Ordered physical server and storage shutdown on a shared plug | `internal/engine/executor.go`, `guards.go` | `TestStorageShutdownOnSharedStrip`, `TestGraceRequiresAcknowledgedPhysicalShutdown` | simulated, **hw** |
+| Local Relay Console, one short start pulse with device and shutdown checks | `internal/adapters/relay`, `internal/engine/trial.go` | `TestLocalPulse`, `TestTrialRestore` | simulated, **hw** |
+| Live shutdown test, cancellation, recovery and prevention of duplicate requests | `web/src/TestRun.tsx`, `internal/engine/trial.go` | `TestTrialRestore`, `TestTestRunRequiresExplicitConfirmation`, Playwright | simulated, **hw** |
+| IPMI controller identity and single-member Proxmox quorum | `internal/adapters/ipmi`, `internal/adapters/proxmox` | `TestIdentityMismatch`, `TestSingleNodeInventoryAndConsole` | tested with fakes, **hw** |
 
 ## Architecture and resource budget (§6)
 

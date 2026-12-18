@@ -59,6 +59,7 @@ type Executor struct {
 
 	// Configure these callbacks before Start.
 	Suppressed       func(ids []string) bool
+	MainsOK          func(model.Domain) bool
 	WarningDelivered func(ctx context.Context, jobID string) bool
 
 	// Serialize admission, operator changes and intent commits. Never hold
@@ -125,6 +126,9 @@ func (e *Executor) Create(ctx context.Context, spec JobSpec) (*Job, error) {
 		return nil, err
 	}
 	dry := spec.DryRun || !e.Armed()
+	if spec.Meta.TestRun && (dry || spec.Meta.OutletCut || len(spec.Outlets) > 0 || len(plan.Excluded) > 0) {
+		return nil, errors.New("test plan changed or disarmed")
+	}
 	var supersede []string
 	if !dry {
 		active, err := queryJobs(ctx, e.St, "WHERE state IN ('pending','running','blocked') AND dry_run=0")
@@ -239,7 +243,7 @@ func (e *Executor) Start(ctx context.Context, catchUp time.Duration) error {
 				window = time.Duration(sc.CatchUpMin) * time.Minute
 			}
 		}
-		if (j.State == JobPending || (j.State == JobRunning && !IssuedAny(j))) && j.Priority < PrioOutage && j.OccurrenceKey != "" && !j.NotBefore.IsZero() && e.Now().Sub(j.NotBefore) > window {
+		if (j.State == JobPending || (j.State == JobRunning && !IssuedAny(j))) && j.Priority < PrioOutage && j.OccurrenceKey != "" && !j.NotBefore.IsZero() && !(j.Kind == "startup" && j.Meta.TestRun) && e.Now().Sub(j.NotBefore) > window {
 			_ = SetJobState(ctx, e.St, j.ID, JobCancelled, "missed: controller was not running at the scheduled time (outside catch-up window)", nil, nil)
 			e.Bus.Emit(ctx, events.Event{Severity: model.SevWarning, Category: "job.missed", JobID: j.ID, Message: "scheduled job missed while the controller was down; skipped (no surprise late shutdown)"})
 			continue
@@ -594,6 +598,15 @@ func (e *Executor) issue(ctx context.Context, j *Job, inv *Inventory, s *Step, c
 			continue
 		}
 		t := TargetFor(inv, sys, m, e.Obs.Secret)
+		if m.Type == model.MRelay {
+			if err := e.authorizeRelay(ctx, inv, j, s, obs); err != nil {
+				s.State, s.LastError = StepBlocked, err.Error()
+				_ = SaveStep(ctx, e.St, *s)
+				e.emitStep(ctx, j, s, model.SevWarning, "step.blocked", sys.Name+": "+s.LastError)
+				return
+			}
+			t.RelayStartAuthorized = true
+		}
 		delete(t.Method.Params, "planned_full_cluster")
 		delete(t.Method.Params, "ignore_vmids")
 		if s.Action == ActShutdown && sys.Kind == model.KindProxmoxNode && strings.Contains(j.Plan.stepNote(s.Idx), "full-cluster") {
@@ -1143,6 +1156,14 @@ func (e *Executor) finishIfDone(ctx context.Context, id string) bool {
 	sev := model.SevNotice
 	if j.Meta.Stopping || counts[StepAborted] > 0 {
 		return SetJobState(ctx, e.St, id, JobAborted, summary, nil, nil) == nil
+	}
+	if j.Meta.TestRun && j.Kind == "shutdown" && (counts[StepBlocked]+counts[StepFailed]+counts[StepSkipped] > 0) {
+		// Freeze the failed test before restoring what it actually stopped.
+		if err := SetJobState(ctx, e.St, id, JobFailed, summary, nil, nil); err != nil {
+			return false
+		}
+		e.Bus.Emit(ctx, events.Event{Severity: model.SevWarning, Category: "job.failed", JobID: id, Message: "Test interrupted. Restoring successfully stopped systems. " + summary})
+		return true
 	}
 	if counts[StepBlocked] > 0 {
 		// Blocked jobs stay open for operator retry/skip.

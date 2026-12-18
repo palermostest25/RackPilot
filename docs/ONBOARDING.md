@@ -21,6 +21,21 @@ For self-signed appliance APIs, compare the SHA-256 fingerprint from a trusted c
 
 **Simple** covers one smart plug and one routine. **Expert** has all menus described below. The switch remembers your preference in this browser. Direct links still open their requested page.
 
+## Power button and IPMI without a smart plug
+
+Keep the controller, its network and UPS monitor on independent power. In **Expert → Systems**, use the Proxmox API for guest and node shutdown and the TrueNAS API for storage shutdown. A storage dependency makes Proxmox stop before the NAS. Leave outlet switching off in both the schedule and the UPS policy.
+
+- Add an IPMI integration for the server. Use **observe** and **start** for this method. To bind a specific controller, enter the SHA-256 of the exact output from **ipmitool mc guid** on the verified server, including the trailing newline. Verify the pin with the read-only connection test. Add a readiness check for the hypervisor API port so guests wait for boot.
+- For a TrueNAS power button wired to an Arduino Uno, choose **arduino_relay** as the first start method. Enter the pin number and exact label from the local Relay Console. Verify the wiring and commission the channel. The service must run on controller loopback port 8788, report RELAYCTL_V2, and have an enabled channel set to 500 ms. Keep access to Relay Console restricted to trusted administrators.
+- Test reads channel status without sending a pulse. Only a paired startup after a RackPilot shutdown can press the button. The executor checks for a matching shutdown, unchanged device mapping and a fresh off reading or an acknowledged TrueNAS shutdown followed by silence. A second TCP observation of SSH helps detect a NAS that is still running. A live response suppresses the pulse. Network failure can mimic silence. A power button cannot independently confirm that the NAS is off. An uncertain pulse is never repeated automatically.
+- Set **Schedules** to the desired shutdown and startup times and explicitly arm that schedule and the master switch. Arm the UPS policy separately if required.
+
+## Run a live test
+
+An admin can open **Test run → Check before test** for an armed schedule without outlet switching. Save work first. The preview checks mains, connected devices and startup methods. Typing **TEST** and selecting **Start live test** gives a one-minute cancellation window. Follow the jobs in **Activity** from a device that stays online.
+
+RackPilot waits ten minutes from completion of shutdown, then starts the systems the test stopped. Boot time is additional. Already stopped guests receive no start request. The hypervisor may have its own boot policy. If a shutdown fails, the test attempts early recovery of successfully stopped systems and reports the failure. Check all remaining blocked or uncertain actions manually. The controller journals both jobs for restart recovery. Emergency stop, configuration changes, an outage or loss of UPS telemetry can block automatic return. Keep the controller online and avoid editing configuration during the test.
+
 ## 1. Owner account
 
 Read the one-time setup token from the data directory (`setup-token`). Open the UI over a trusted connection, enter the token, and choose a username and a 12–72 byte password. The token stops working once the account exists. Add more users later under **Settings → Users** with roles:

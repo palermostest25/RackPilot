@@ -231,3 +231,20 @@ func TestInventoryAndDiagnostics(t *testing.T) {
 		t.Fatal("TLS configuration reused")
 	}
 }
+
+func TestSingleNodeInventoryAndConsole(t *testing.T) {
+	a, p, target := fixture(t)
+	n := NodeAdapter{p}
+	a.set("/cluster/resources", stopped)
+	a.set("/cluster/status", `[{"type":"cluster","nodes":1,"quorate":1},{"type":"node","name":"beta","online":1}]`)
+	a.set("/cluster/config/qdevice", "{}")
+	a.set("/nodes/beta/tasks", `[{"type":"vncproxy","status":"RUNNING"}]`)
+	a.set("/cluster/config/nodes", `[{"node":"beta","quorum_votes":"1"},{"node":"peer"}]`)
+	if _, err := n.Shutdown(t.Context(), target); err == nil {
+		t.Fatal("incomplete membership")
+	}
+	a.set("/cluster/config/nodes", `[{"node":"beta","quorum_votes":"1"}]`)
+	if _, err := n.Shutdown(t.Context(), target); err != nil || a.count() != 1 {
+		t.Fatal(err)
+	}
+}

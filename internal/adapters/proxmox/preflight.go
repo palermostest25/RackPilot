@@ -3,6 +3,7 @@ package proxmox
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -27,7 +28,10 @@ func verifyGuest(ctx context.Context, c *Client, r *Resource) error {
 	return nil
 }
 
-func activeTask(t Task) bool { return t.Status == "" || strings.EqualFold(t.Status, "running") }
+// A VNC viewer has no VM power or storage operation in flight.
+func activeTask(t Task) bool {
+	return t.Type != "vncproxy" && (t.Status == "" || strings.EqualFold(t.Status, "running"))
+}
 
 func checkCluster(ctx context.Context, c *Client, node string, removing bool) error {
 	rows, err := c.ClusterStatus(ctx)
@@ -54,8 +58,8 @@ func checkCluster(ctx context.Context, c *Client, node string, removing bool) er
 		return nil
 	}
 	var nodes []struct {
-		Node  string `json:"node"`
-		Votes *int   `json:"quorum_votes"`
+		Node  string       `json:"node"`
+		Votes *json.Number `json:"quorum_votes"`
 	}
 	if err := c.do(ctx, http.MethodGet, "/cluster/config/nodes", nil, &nodes); err != nil {
 		return err
@@ -76,7 +80,10 @@ func checkCluster(ctx context.Context, c *Client, node string, removing bool) er
 		delete(online, n.Node)
 		votes := 1
 		if n.Votes != nil {
-			votes = *n.Votes
+			votes, err = strconv.Atoi(n.Votes.String())
+			if err != nil {
+				return &BlockedError{"invalid quorum vote count"}
+			}
 		}
 		if votes < 0 || votes > 65535 {
 			return &BlockedError{"invalid quorum votes"}
@@ -85,6 +92,11 @@ func checkCluster(ctx context.Context, c *Client, node string, removing bool) er
 		if n.Node != node && up {
 			remaining += votes
 		}
+	}
+	// Both inventories agree this quorate member is the entire cluster.
+	// There are no remaining peers whose quorum could be lost.
+	if expected == 1 && len(nodes) == 1 && len(online) == 0 && total == 1 && remaining == 0 {
+		return nil
 	}
 	if len(online) > 0 || remaining <= total/2 {
 		return &BlockedError{fmt.Sprintf("cannot verify quorum after shutdown (%d of %d votes remain)", remaining, total)}

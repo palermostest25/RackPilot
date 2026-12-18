@@ -10,6 +10,7 @@ package ipmi
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net"
@@ -103,6 +104,18 @@ func (a Adapter) connect(ctx context.Context, t adapters.Target) (*session, erro
 	}
 	host = ips[0].String()
 	args := []string{"-I", "lanplus", "-H", host, "-p", port, "-U", t.Integration.Username, "-E", "-C", cipher, "-L", priv, "-N", "5", "-R", "1", "chassis", "power"}
+	if pin := strings.TrimSpace(t.Integration.Params["guid_sha256"]); pin != "" {
+		// Read-only controller identity check. Never treat a different BMC
+		// at the same IP as evidence that this host is off.
+		argv := append([]string{}, args[:len(args)-2]...)
+		cmd := exec.CommandContext(cctx, bin, append(argv, "mc", "guid")...)
+		cmd.Env = append(minimalEnv(), "IPMI_PASSWORD="+pass)
+		cmd.WaitDelay = time.Second
+		out, err := cmd.Output()
+		if err != nil || len(bytes.TrimSpace(out)) == 0 || !strings.EqualFold(fmt.Sprintf("%x", sha256.Sum256(out)), pin) {
+			return nil, errors.New("IPMI controller identity could not be verified")
+		}
+	}
 	return &session{bin, pass, args}, nil
 }
 func (s *session) run(ctx context.Context, o op) (string, error) {

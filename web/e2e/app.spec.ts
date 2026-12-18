@@ -159,3 +159,14 @@ test("review nightly strip and require explicit confirmation",async({page})=>{
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width)
   expect(errors).toEqual([])
 })
+
+test("test run menu explains the real outage and refuses an unarmed test",async({page})=>{
+ const errors=watch(page)
+ await page.goto("/#simple")
+ if(test.info().project.name==="phone")await page.getByRole("button",{name:"Open menu"}).click()
+ await page.getByRole("link",{name:"Test run",exact:true}).click()
+ await expect(page.getByRole("heading",{name:"10-minute shutdown test"})).toBeVisible()
+ await expect(page.getByText(/Arm the master switch and a/)).toBeVisible()
+ await expect(page.getByRole("button",{name:"Start live test"})).toHaveCount(0)
+ expect(errors).toEqual([])
+})

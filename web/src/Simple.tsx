@@ -1,3 +1,4 @@
+import { DirectRoutine } from "./TestRun";
 import { useState } from "react";
 import {
   Moon,
@@ -286,6 +287,7 @@ export default function Simple(p: Props) {
   const plugs = data.outlets.filter((o: any) =>
     ["tapo", "shelly"].includes(o.source),
   );
+  const [switchPlug, usePlug] = useState(false);
   const [which, select] = useState(""),
     [adding, add] = useState(false);
   const plug = plugs.find((o: any) => o.id === which) || plugs[0];
@@ -360,7 +362,23 @@ export default function Simple(p: Props) {
           Add host
         </a>
       </div>
-      {plug && !plug.device_id ? (
+      {rule &&
+      !rule.outlet_cut &&
+      !switchPlug &&
+      (rule.armed ||
+        !plug ||
+        data.systems.some((s: any) =>
+          s.methods?.some((m: any) => m.type === "arduino_relay"),
+        )) ? (
+        <>
+          <DirectRoutine data={data} rule={rule} />
+          {!data.settings["automation.armed"] && (
+            <button onClick={() => usePlug(true)}>
+              Set up a smart plug instead
+            </button>
+          )}
+        </>
+      ) : plug && !plug.device_id ? (
         <section className="card stack">
           <h2>{plug.name} needs a connection</h2>
           <button onClick={() => add(true)}>Connect saved plug</button>

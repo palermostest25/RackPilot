@@ -6,7 +6,7 @@ import {Manual} from './Activity'
 import {StartupGuidance} from './Guidance'
 const kinds=['linux','windows','macos','proxmox_node','guest','truenas','nas','appliance','server','pikvm','wol_only','network','manual']
 const integrations=['redfish','ipmi','pikvm_atx','proxmox_node','truenas','kemp']
-const methods=[...integrations,'proxmox_guest','agent','wol','probe','manual']
+const methods=[...integrations,'arduino_relay','proxmox_guest','agent','wol','probe','manual']
 const checks=['tcp','https','http']
 const labels:Record<string,string>={system:'Systems',site:'Sites',group:'Groups',integration:'Integrations'}
 const systemDefaults={kind:'linux',methods:[],readiness:[],shutdown_timeout_sec:180,start_timeout_sec:600,max_attempts:1,restore_policy:'previous',watts_source:'manual'}
@@ -20,13 +20,14 @@ function MethodList({data,v,set,probes=false}:any){
  const patch=(x:any)=>update(items.map((a:any,n:number)=>n===i?x:a))
  const param=fields(m.params||{},x=>patch({...m,params:x,commissioned:false}))
  const f=fields(m,patch)
- const roles:Record<string,string[]>={agent:['observe','shutdown'],truenas:['observe','shutdown'],proxmox_node:['observe','shutdown'],wol:['start'],probe:['observe'],kemp:['shutdown']}
+ const roles:Record<string,string[]>={arduino_relay:['start'],agent:['observe','shutdown'],truenas:['observe','shutdown'],proxmox_node:['observe','shutdown'],wol:['start'],probe:['observe'],kemp:['shutdown']}
  return <div key={i} className="card stack"><div className="between"><strong>{i+1} · {m.type}</strong><div className="row">{i>0&&<button type="button" onClick={()=>{const a=items.slice();a.splice(i,1);a.splice(i-1,0,m);update(a)}}><ChevronUp/>Move up</button>}<button type="button" onClick={()=>update(items.filter((_:any,n:number)=>i!==n))}>Remove</button></div></div>
  {probes?<div className="fields">{f('target','Target','text',{required:true})}{f('path','Path')}{f('timeout_sec','Timeout (s)','number',{min:1,max:600})}{m.type==='https'&&f('pin_sha256','Certificate SHA-256')}</div>:<>
  <div className="fields">
  {(integrations.includes(m.type)||m.type==='proxmox_guest')&&<label>Integration<select value={m.integration_id||''} onChange={e=>patch({...m,integration_id:e.target.value,commissioned:false})}><option value="">None</option>{data.integrations.filter((x:any)=>x.type===m.type||m.type.startsWith('proxmox')&&x.type.startsWith('proxmox')).map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>}
  {m.type.startsWith('proxmox')&&param('node','Node name')}
  {m.type==='agent'&&param('agent_id','Approved agent ID')}
+ {m.type==='arduino_relay'&&<>{param('pin','Arduino pin (2–12)')}{param('channel','Exact Relay Console label')}<small>Local Relay Console · 500 ms start pulse only after a matching shutdown.</small></>}
  {m.type==='manual'&&param('instructions','Operator instructions')}
  {m.type==='redfish'&&param('system_path','System path override')}
  {m.type==='wol'&&<>{param('mac','MAC override')}{param('broadcast','Broadcast IP')}{param('port','UDP port')}{param('repeats','Packets')}{param('relay_agent','Relay agent ID')}</>}
@@ -37,7 +38,7 @@ function MethodList({data,v,set,probes=false}:any){
  {m.type==='kemp'&&<small>Kemp shutdown is a guided manual step.</small>}
  {f('commissioned','Commissioned · I verified the target and tested the selected methods','check')}</>}
  </div>})}
- <div className="row"><select aria-label={probes?'Readiness protocol':'Method type'} value={type} onChange={e=>choose(e.target.value)}>{(probes?checks:methods).map(x=><option key={x}>{x}</option>)}</select><button type="button" onClick={()=>update([...items,probes?{type,timeout_sec:10}:{type,roles:type==='wol'?['start']:type==='kemp'?['shutdown']:['observe'],params:type==='probe'?{type:'tcp'}:{}}])}><Plus/>Add {probes?'check':'method'}</button></div></fieldset>
+ <div className="row"><select aria-label={probes?'Readiness protocol':'Method type'} value={type} onChange={e=>choose(e.target.value)}>{(probes?checks:methods).map(x=><option key={x}>{x}</option>)}</select><button type="button" onClick={()=>update([...items,probes?{type,timeout_sec:10}:{type,roles:type==='wol'||type==='arduino_relay'?['start']:type==='kemp'?['shutdown']:['observe'],params:type==='probe'?{type:'tcp'}:{}}])}><Plus/>Add {probes?'check':'method'}</button></div></fieldset>
 }
 function Editor({data,value,kind,done}:any){
  const [v,set]=useState(value),[secret,update]=useState('')
@@ -58,7 +59,7 @@ function Editor({data,value,kind,done}:any){
  <p className="muted">Use a dedicated least-privilege identity. Enter HTTPS endpoints except for IPMI, which uses a hostname or IP address. For Proxmox use user@realm!token and the token secret. For TrueNAS use an API key.</p>
  <div className="fields">{f('type','Adapter',integrations,{disabled:!!v.id})}{f('endpoint','Endpoint','text',{required:true,disabled:!!v.has_secret})}{f('username','Username or token ID')}
  <label>{v.has_secret?'New credential to rotate (leave blank to keep)':'Credential'}<input type="password" autoComplete="new-password" value={secret} onChange={e=>update(e.target.value)}/></label>
- {v.type==='ipmi'?<>{params('cipher_suite','Cipher suite')}{params('privilege','Privilege',['','USER','OPERATOR','ADMINISTRATOR'])}</>:<>{tls('pin_sha256','Pinned certificate SHA-256')}{tls('server_name','TLS server name')}<label>Trusted CA (PEM)<textarea value={v.tls?.ca_pem||''} onChange={e=>set({...v,tls:{...v.tls,ca_pem:e.target.value}})}/></label></>}</div>
+ {v.type==='ipmi'?<>{params('cipher_suite','Cipher suite')}{params('guid_sha256','Optional SHA-256 of ipmitool mc guid output')}{params('privilege','Privilege',['','USER','OPERATOR','ADMINISTRATOR'])}</>:<>{tls('pin_sha256','Pinned certificate SHA-256')}{tls('server_name','TLS server name')}<label>Trusted CA (PEM)<textarea value={v.tls?.ca_pem||''} onChange={e=>set({...v,tls:{...v.tls,ca_pem:e.target.value}})}/></label></>}</div>
  </>}
  {kind==='system'&&<>
  <div className="fields">{f('host','Hostname or IP')}{f('os','Operating system')}{f('macs','MAC addresses','list')}{f('tags','Tags','list')}{f('domain_id','Power domain',options(data.domains))}{f('notes','Notes')}</div>

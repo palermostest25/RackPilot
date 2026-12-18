@@ -32,7 +32,7 @@ function Job({data,refresh,j}:Props&{j:any}){
  <div className="stack"><small>{j.id} · {j.requested_by} · policy {j.policy_version}</small>{j.summary}
  {j.state==='pending'&&<p>Scheduled for {when(j.not_before)} · {Math.max(0,Math.ceil((Date.parse(j.not_before)-Date.now())/60000))} min remaining</p>}
  {can&&<div className="row">{j.state==='pending'?command('cancel','Cancel pending job'):command('abort','Abort remaining steps')}
- {j.state==='pending'&&j.meta?.schedule_id&&j.kind==='shutdown'&&<>{command('skip','Skip tonight')}<label>Delay (min)<input type="number" min="1" list="delays" value={minutes||''} onChange={e=>set(e.target.valueAsNumber)}/><datalist id="delays">{[15,30,60,120].map(n=><option key={n}>{n}</option>)}</datalist></label>{command('delay','Delay shutdown')}<small>Review the scheduled startup separately.</small></>}</div>}
+ {j.state==='pending'&&!j.meta?.test_run&&j.meta?.schedule_id&&j.kind==='shutdown'&&<>{command('skip','Skip tonight')}<label>Delay (min)<input type="number" min="1" list="delays" value={minutes||''} onChange={e=>set(e.target.valueAsNumber)}/><datalist id="delays">{[15,30,60,120].map(n=><option key={n}>{n}</option>)}</datalist></label>{command('delay','Delay shutdown')}<small>Review the scheduled startup separately.</small></>}</div>}
  <div>{j.steps?.map((s:any)=><div key={s.idx} className="item"><div className="row"><Badge value={s.state}/><strong>{s.name}</strong>{s.action} · {s.method||'no method'}<small>Attempts {s.attempts}/{s.max_attempts} · {when(s.updated_at)}</small></div>
  {(s.last_error||s.blocked_by)&&<p className="bad">{s.last_error||s.blocked_by}</p>}
  {s.evidence?.source&&<p>Evidence · {s.evidence.source} · {s.evidence.state} · {s.evidence.detail}</p>}

@@ -67,3 +67,33 @@ func TestSimpleRoutine(t *testing.T) {
 		t.Fatal("unexpected command")
 	}
 }
+
+func TestTestRunRequiresExplicitConfirmation(t *testing.T) {
+	b := rig(t, true)
+	b.call(t, "session", nil, 200)
+	q := object{"mode": "start", "schedule": "night"}
+	b.call(t, "test-run", q, 400)
+	q["confirm"] = "TEST"
+	b.call(t, "test-run", q, 400)
+	sc, _ := store.Get[model.Schedule](t.Context(), b.a.st, "schedule", "night")
+	sc.Armed = true
+	sc.Timezone = "UTC"
+	sc.ShutdownAt = time.Now().UTC().Add(5 * time.Hour).Format("15:04")
+	sc.StartAt = time.Now().UTC().Add(8 * time.Hour).Format("15:04")
+	b.call(t, "save", object{"kind": "schedule", "value": sc, "confirm": "ARM"}, 200)
+	b.call(t, "settings", object{"values": object{"automation.armed": true}, "confirm": "ARM"}, 200)
+	for i := 0; i < 40; i++ {
+		inv, _ := engine.LoadInventory(t.Context(), b.a.st)
+		if b.a.power.MainsOK(inv.Domains["rack"]) && !b.a.power.Suppressed("rack") {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	b.call(t, "test-run", object{"mode": "preview", "schedule": "night"}, 200)
+	b.call(t, "test-run", object{"mode": "start", "schedule": "night"}, 400)
+	job := b.call(t, "test-run", q, 200)
+	if job["state"] != "pending" || job["dry_run"] != false || len(b.a.world.CallLog()) != 0 {
+		t.Fatal(job["state"])
+	}
+	b.call(t, "job", object{"id": job["id"], "action": "cancel"}, 200)
+}

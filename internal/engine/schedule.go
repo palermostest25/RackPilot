@@ -225,6 +225,7 @@ func (s *Scheduler) Tick(ctx context.Context) {
 			return
 		}
 	}
+	s.restoreTests(ctx, now)
 	scheds, err := store.List[model.Schedule](ctx, s.St, store.KindSchedule)
 	if err != nil {
 		return
@@ -483,6 +484,14 @@ func (e *Executor) checkSchedule(ctx context.Context, j *Job, inv *Inventory) er
 		}
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return err
+	}
+	if j.Meta.TestRun && e.MainsOK != nil {
+		for _, step := range j.Steps {
+			sys, ok := inv.Systems[step.SystemID]
+			if !ok || !e.MainsOK(inv.Domains[sys.DomainID]) {
+				return errors.New("test requires fresh UPS readings on mains power")
+			}
+		}
 	}
 	if e.Suppressed != nil {
 		var ids []string

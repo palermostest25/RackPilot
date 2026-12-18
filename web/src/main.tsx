@@ -1,8 +1,9 @@
 import {createRoot} from 'react-dom/client'
 import {useEffect,useState,useCallback,useRef} from 'react'
-import {Plus,Moon,LayoutDashboard,Server,Boxes,PlugZap,CalendarClock,Activity,Bell,ChartNoAxesCombined,Settings,MonitorCog,ListChecks,Menu,X,LogOut,Layers3,ShieldCheck,RefreshCw,OctagonPause} from 'lucide-react'
+import {Timer,Plus,Moon,LayoutDashboard,Server,Boxes,PlugZap,CalendarClock,Activity,Bell,ChartNoAxesCombined,Settings,MonitorCog,ListChecks,Menu,X,LogOut,Layers3,ShieldCheck,RefreshCw,OctagonPause} from 'lucide-react'
 import {api,notify,admin,operator,type Props} from './shared'
 import {Form,Action} from './ui'
+import TestRun from "./TestRun"
 import Simple,{AddHost} from './Simple'
 import Overview from './Overview'
 import Systems from './Systems'
@@ -15,7 +16,7 @@ import Insights from './Insights'
 import './style.css'
 
 const pages:Record<string,[string,typeof Menu,boolean?]>={
- simple:['Night routine',Moon,true],add:['Add host',Plus,true],overview:['Overview',LayoutDashboard], systems:['Systems',Server],ups:['UPS & outlets',PlugZap,true],proxmox:['Proxmox',Boxes,true],agents:['Agents',MonitorCog,true],
+ simple:['Night routine',Moon,true],add:['Add host',Plus,true],'test-run':['Test run',Timer,true],overview:['Overview',LayoutDashboard], systems:['Systems',Server],ups:['UPS & outlets',PlugZap,true],proxmox:['Proxmox',Boxes,true],agents:['Agents',MonitorCog,true],
  schedules:['Schedules',CalendarClock],activity:['Activity',Activity],energy:['Energy',ChartNoAxesCombined],notifications:['Notifications',Bell],
  settings:['Settings',Settings,true],setup:['Setup guide',ListChecks,true]}
 function Brand({name='RackPilot'}:{name?:string}){return <div className="brand"><span className="mark"><Layers3 size={22} strokeWidth={2.5}/></span>{name}</div>}
@@ -37,6 +38,7 @@ function Toast(){
 }
 function Page(p:Props & {page:string}){
  switch(p.page){
+ case 'test-run':return <TestRun {...p}/>
  case 'simple':return <Simple {...p}/>
  case 'add':return <AddHost {...p}/>
  case 'setup':return <Setup {...p}/>
@@ -83,12 +85,12 @@ function App(){
  if(session&&!session.user)return <Login setup={session.setup} ready={ready}/>
  if(!data)return <div className="auth stack"><Brand/>{error?<><p role="alert">{error}</p><button onClick={()=>location.reload()}>Reconnect</button></>:'Connecting to controller…'}</div>
  const armed=data.settings['automation.armed']
- const simple=page==='simple'||page==='add'
+ const simple=page==='simple'||page==='add'||page==='test-run'
  const switchView=(simple:boolean)=>{localStorage.setItem('view',simple?'simple':'expert');location.hash=simple?'simple':'overview';open(false)}
  return <>
  {menu&&<div className="shade" onClick={()=>open(false)}/>}
  <aside className={menu?'open':''}><Brand name={name}/><button className="mobileClose" onClick={()=>open(false)}>Close menu</button>
- <nav>{Object.entries(pages).filter(([id])=>simple?['simple','add','activity'].includes(id):id!=='simple').map(([id,[label,Icon,restricted]])=>restricted&&!admin(data)?null:<div key={id}>{!simple&&['overview','schedules','settings'].includes(id)&&<div className="eyebrow">{{overview:'Infrastructure',schedules:'Operations',settings:'Controller'}[id]}</div>}<a href={'#'+id} onClick={()=>open(false)} aria-current={id===page?'page':undefined}><Icon/>{label}</a></div>)}</nav>
+ <nav>{Object.entries(pages).filter(([id])=>simple?['simple','add','test-run','activity'].includes(id):id!=='simple').map(([id,[label,Icon,restricted]])=>restricted&&!admin(data)?null:<div key={id}>{!simple&&['overview','schedules','settings'].includes(id)&&<div className="eyebrow">{{overview:'Infrastructure',schedules:'Operations',settings:'Controller'}[id]}</div>}<a href={'#'+id} onClick={()=>open(false)} aria-current={id===page?'page':undefined}><Icon/>{label}</a></div>)}</nav>
  <div className="account between"><div><strong>{data.user.username}</strong><br/><small>{data.user.role} · {data.version}</small></div>{!data.demo&&<Action run={async()=>{await api('logout',{});location.reload()}}><LogOut aria-label="Sign out"/></Action>}</div></aside>
  <main><header className="topbar between"><div className="row"><button className="mobile small" aria-label="Open menu" onClick={()=>open(true)}><Menu/></button>
  <span className={'badge '+(armed?'warn':'good')}><ShieldCheck size={14}/>{armed?'Automation armed':'Monitor mode'}</span>

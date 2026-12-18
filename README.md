@@ -12,6 +12,8 @@ Owners and admins land in **Simple**. Open **Add host** to connect a machine, th
 
 [Adding a host](docs/ONBOARDING.md#add-a-host) · [One strip and a nightly schedule](docs/SMART-PLUGS.md#simple-view)
 
+For racks without switched outlets, use [IPMI and a local Arduino relay](docs/ONBOARDING.md#power-button-and-ipmi-without-a-smart-plug). The **Test run** menu can run a [live ten-minute shutdown test](docs/ONBOARDING.md#run-a-live-test) with automatic startup.
+
 ## What it does
 
 - **UPS & NUT**: live status, history and capability lists from one or more `upsd` servers (RFC 9271, optional STARTTLS with certificate pinning). Destructive instant commands are classified and need explicit confirmation. An optional root helper manages a dedicated local NUT install through the web UI.

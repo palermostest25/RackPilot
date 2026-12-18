@@ -13,6 +13,7 @@ import (
 	"github.com/palermostest25/RackPilot/internal/adapters/probe"
 	"github.com/palermostest25/RackPilot/internal/adapters/proxmox"
 	"github.com/palermostest25/RackPilot/internal/adapters/redfish"
+	"github.com/palermostest25/RackPilot/internal/adapters/relay"
 	"github.com/palermostest25/RackPilot/internal/adapters/truenas"
 	"github.com/palermostest25/RackPilot/internal/adapters/wol"
 )
@@ -22,7 +23,7 @@ func Register(r *adapters.Registry) {
 		return
 	}
 	pool := proxmox.NewPool()
-	for _, a := range []adapters.Adapter{proxmox.GuestAdapter{Pool: pool}, proxmox.NodeAdapter{Pool: pool}, ipmi.Adapter{}, redfish.Adapter{}, pikvm.Adapter{}, kemp.Adapter{}, truenas.Adapter{}, wol.Adapter{}, manual.Adapter{}, probe.Adapter{}} {
+	for _, a := range []adapters.Adapter{proxmox.GuestAdapter{Pool: pool}, proxmox.NodeAdapter{Pool: pool}, ipmi.Adapter{}, relay.Adapter{}, redfish.Adapter{}, pikvm.Adapter{}, kemp.Adapter{}, truenas.Adapter{}, wol.Adapter{}, manual.Adapter{}, probe.Adapter{}} {
 		r.Register(a)
 	}
 }

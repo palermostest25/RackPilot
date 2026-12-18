@@ -92,6 +92,7 @@ func New(parent context.Context, st *store.Store, v *secrets.Vault, opt Options)
 	}
 	a.power = power.New(st, v, a.bus, cfg, ex, opt.Demo)
 	ex.Outlets = a.power
+	ex.MainsOK = a.power.MainsOK
 	a.power.Register(a.mux)
 	a.sc = &engine.Scheduler{St: st, Bus: a.bus, Ex: ex, Loc: cfg.Location, Now: time.Now, CatchUp: func() time.Duration { return cfg.Duration("scheduler.catch_up_min", time.Minute) }}
 	a.sc.Suppressed = func(ids []string) bool {

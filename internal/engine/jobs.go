@@ -52,6 +52,7 @@ const (
 
 // JobMeta is persisted with the job.
 type JobMeta struct {
+	TestRun       bool                        `json:"test_run,omitempty"`
 	ScheduleID    string                      `json:"schedule_id,omitempty"`
 	DomainID      string                      `json:"domain_id,omitempty"`
 	OutletCut     bool                        `json:"outlet_cut"`

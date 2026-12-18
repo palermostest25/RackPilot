@@ -102,7 +102,7 @@ type Adapter struct {
 
 // Register adds sim adapters for every method type to a registry.
 func Register(r *adapters.Registry, w *World) {
-	for _, t := range []model.MethodType{model.MAgent, model.MProxmoxGuest, model.MProxmoxNode, model.MRedfish, model.MIPMI, model.MWoL, model.MPiKVM, model.MTrueNAS, model.MKemp, model.MManual, model.MProbe, model.MDemo} {
+	for _, t := range []model.MethodType{model.MAgent, model.MProxmoxGuest, model.MProxmoxNode, model.MRedfish, model.MIPMI, model.MWoL, model.MPiKVM, model.MTrueNAS, model.MKemp, model.MManual, model.MProbe, model.MRelay, model.MDemo} {
 		r.Register(Adapter{W: w, T: t})
 	}
 	r.Demo = true

@@ -3,7 +3,9 @@ package ipmi
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -31,6 +33,7 @@ echo "$*" >> "$dir/argv"
 [ "$IPMI_PASSWORD" = "fixture-secret" ] || { echo "bad env" >&2; exit 9; }
 last=""; for a in "$@"; do last="$a"; done
 case "$last" in
+  guid) echo "simulated identity" ;;
   status) echo "Chassis Power is $(cat "$dir/state")" ;;
   on) echo on > "$dir/state"; echo "Chassis Power Control: Up/On" ;;
   soft) echo off > "$dir/state"; echo "Chassis Power Control: Soft" ;;
@@ -136,5 +139,17 @@ func TestInputValidation(t *testing.T) {
 	tg.Integration = nil
 	if _, err := a.Observe(context.Background(), tg); !errors.Is(err, adapters.ErrNotConfigured) {
 		t.Fatal(err)
+	}
+}
+
+func TestIdentityMismatch(t *testing.T) {
+	a, target, dir := fakeIPMI(t)
+	target.Integration.Params = map[string]string{"guid_sha256": fmt.Sprintf("%x", sha256.Sum256([]byte("simulated identity\n")))}
+	if ev, err := a.Observe(t.Context(), target); err != nil || !ev.Trusted {
+		t.Fatal(err)
+	}
+	target.Integration.Params["guid_sha256"] = strings.Repeat("0", 64)
+	if _, err := a.Shutdown(t.Context(), target); err == nil || strings.Contains(argv(t, dir), "power soft") {
+		t.Fatal("wrong controller accepted")
 	}
 }

@@ -348,3 +348,10 @@ func recoveryOutlets(inv *engine.Inventory, domainID string) []string {
 	sort.Strings(out)
 	return out
 }
+
+// MainsOK permits a planned test only with live utility power.
+func (s *Service) MainsOK(d model.Domain) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return aggregate(d, s.readings, time.Now()).Online
+}

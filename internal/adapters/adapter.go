@@ -35,9 +35,11 @@ func (e *ManualError) Unwrap() error { return ErrManual }
 
 // Target is what an adapter acts on.
 type Target struct {
-	System      model.System
-	Method      model.Method
-	Integration *model.Integration
+	// Set by the executor only after checking shutdown history and current state.
+	RelayStartAuthorized bool
+	System               model.System
+	Method               model.Method
+	Integration          *model.Integration
 	// Parent is the parent system (Proxmox node for guests).
 	Parent *model.System
 	// Secret returns the integration credential lazily.

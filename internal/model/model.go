@@ -76,6 +76,7 @@ const (
 	MProxmoxNode  MethodType = "proxmox_node"
 	MRedfish      MethodType = "redfish"
 	MIPMI         MethodType = "ipmi"
+	MRelay        MethodType = "arduino_relay"
 	MWoL          MethodType = "wol"
 	MPiKVM        MethodType = "pikvm_atx"
 	MNUTOutlet    MethodType = "nut_outlet"

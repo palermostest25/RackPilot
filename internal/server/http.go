@@ -112,7 +112,7 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(w, 403, "insufficient permissions")
 			return
 		}
-		if write && !a.demo && time.Now().Unix()-u.reauth > int64(a.cfg.Int("auth.reauth_min"))*60 && (slices.Contains([]string{"user", "backup", "restore", "import", "settings", "save", "delete", "routine"}, p) || strings.HasPrefix(p, "power/") || strings.HasPrefix(p, "fleet/")) {
+		if write && !a.demo && time.Now().Unix()-u.reauth > int64(a.cfg.Int("auth.reauth_min"))*60 && (slices.Contains([]string{"user", "backup", "restore", "import", "settings", "save", "delete", "routine", "test-run"}, p) || strings.HasPrefix(p, "power/") || strings.HasPrefix(p, "fleet/")) {
 			fail(w, 428, "confirm your password")
 			return
 		}
@@ -296,6 +296,15 @@ func (a *App) mutate(r *http.Request, p string, u user) (any, error) {
 	switch p {
 	case "user":
 		return nil, a.account(r, u)
+	case "test-run":
+		var q struct{ Schedule, Mode, Confirm string }
+		if err := decode(r, &q); err != nil {
+			return nil, err
+		}
+		if q.Mode != "preview" && (q.Mode != "start" || q.Confirm != "TEST") {
+			return nil, errors.New("type TEST to confirm the live shutdown")
+		}
+		return a.sc.TestRun(ctx, q.Schedule, u.Username, q.Mode == "start")
 	case "routine":
 		return a.routine(r)
 	case "import":
