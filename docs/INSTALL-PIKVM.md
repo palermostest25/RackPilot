@@ -1,6 +1,6 @@
 # Install on a PiKVM (native, recommended)
 
-RackPilot runs as one unprivileged systemd service next to KVMD. It does not modify KVMD, NUT, the USB gadget, video capture, ATX GPIO or virtual media. PiKVM OS keeps the root filesystem read-only on purpose. RackPilot keeps that: it writes only to a **dedicated, separately mounted data drive** and enters `rw` maintenance mode only while the installer runs.
+RackPilot runs as one unprivileged systemd service next to KVMD. It does not modify KVMD, NUT, the USB gadget, video capture, ATX GPIO or virtual media. PiKVM OS keeps the root filesystem read-only on purpose. RackPilot keeps that: it writes only to a **dedicated, separately mounted data drive** (or, without one, to PiKVM's own persistent storage partition through `kvmd-pstrun`) and enters `rw` maintenance mode only while the installer runs.
 
 > Nothing in this guide runs automatically. You run every command yourself, during a maintenance window, with physical or out-of-band access to the PiKVM.
 
@@ -8,7 +8,7 @@ RackPilot runs as one unprivileged systemd service next to KVMD. It does not mod
 
 - Back up the PiKVM SD card (image it) and note how you would restore it.
 - Make sure you can reach the PiKVM console if the network fails.
-- Plan for a dedicated USB SSD or flash drive, or a spare partition, for RackPilot data. Do not use the KVMD virtual-media storage or PST.
+- Plan for a dedicated USB SSD or flash drive, or a spare partition, for RackPilot data. If you have neither, use PiKVM's persistent storage (PST) as described in [No spare drive: PST mode](#no-spare-drive-pst-mode). Never use the KVMD virtual-media (MSD) partition.
 
 Check what you have (read-only):
 
@@ -42,6 +42,26 @@ ro
 ```
 
 `nofail` lets the PiKVM boot normally when the drive is missing. Do not add a short `x-systemd.device-timeout`: a USB SSD can take more than 10 s to appear, and systemd does not retry the mount after the timeout. `nofail` already stops the boot from waiting on it. RackPilot then refuses to start (it fails closed) instead of creating an empty database on the SD card.
+
+### No spare drive: PST mode
+
+PiKVM OS has a small persistent-storage partition (PST, about 256 MB, mounted read-only at `/var/lib/kvmd/pst`). KVMD's `kvmd-pst` service makes it writable only while a program holds a session open through `kvmd-pstrun`, and makes it read-only again when the last session ends. RackPilot's database is small (a few MB), so PST is enough.
+
+Skip step 2 and install with `--pst` instead of `--data` in step 4:
+
+```bash
+sudo ./install.sh install --pst
+```
+
+In PST mode:
+
+- Data lives in `/var/lib/kvmd/pst/data/rackpilot`.
+- The service runs RackPilot under `kvmd-pstrun`. PST stays writable while RackPilot runs and goes back to read-only when it stops.
+- If `kvmd-pst` restarts (for example during `pikvm-update`), the session ends and RackPilot stops cleanly. The unit uses `Restart=always`, so it comes back a few seconds later.
+- It still fails closed: if PST is missing or cannot be made writable, RackPilot does not start and does not create a new database.
+- Upgrade, rollback, reconfigure and uninstall work the same way. The installer remembers PST mode.
+
+PST lives on the SD card, so a dedicated USB drive is still the better choice for heavy use. RackPilot's idle write rate is close to zero.
 
 ## 3. Download and verify
 
@@ -92,6 +112,14 @@ Pick one of these:
   sudo ./install.sh reconfigure --origin https://<pikvm>.<tailnet>.ts.net:8443
   ```
 
+- **Direct HTTPS on the LAN** with a self-signed certificate, the same way PiKVM serves its own UI. The installer generates a certificate for the listen address (kept in `/opt/rackpilot/tls`, valid for 10 years) and RackPilot serves HTTPS itself:
+
+  ```bash
+  sudo ./install.sh install --pst --tls --listen <pikvm-lan-ip>:8787        # new install
+  sudo ./install.sh reconfigure --tls --listen <pikvm-lan-ip>:8787          # existing install
+  ```
+
+  Open `https://<pikvm-lan-ip>:8787` and accept the certificate once. Check it against the fingerprint from `openssl x509 -in /opt/rackpilot/tls/cert.pem -noout -fingerprint -sha256`. Use the IP address, not a hostname: RackPilot accepts exactly one browser origin.
 - **Private reverse proxy** on another host with a trusted certificate, forwarding to the PiKVM. Run `sudo ./install.sh reconfigure --listen <pikvm-lan-ip>:8787 --origin https://rackpilot.example.lan`.
 
 Do not expose RackPilot to the internet.

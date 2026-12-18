@@ -11,6 +11,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -109,6 +110,9 @@ func endpoint(ctx context.Context, n model.NUTSource) (nut.Config, error) {
 	if e != nil || len(ips) == 0 {
 		return c, errors.New("NUT host could not be resolved")
 	}
+	// Prefer IPv4: upsd commonly listens on IPv4 only, and "localhost"
+	// usually resolves to ::1 first.
+	sort.SliceStable(ips, func(i, j int) bool { return ips[i].To4() != nil && ips[j].To4() == nil })
 	for _, ip := range ips {
 		local := ip.IsLoopback() && (n.Host == "localhost" || net.ParseIP(n.Host) != nil) && n.Port == 3493
 		if !local && (netx.CheckIP(ip) != nil || (!ip.IsPrivate() && !ip.IsLoopback())) {

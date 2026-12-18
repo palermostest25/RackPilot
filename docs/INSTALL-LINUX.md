@@ -56,7 +56,13 @@ The service runs as the unprivileged `rackpilot` user with systemd sandboxing. I
   }
   ```
 
-  The controller also accepts `-tls-cert`/`-tls-key` for direct TLS if you manage the unit yourself.
+- Or let RackPilot serve HTTPS itself with a self-signed certificate for its LAN address (no proxy needed):
+
+  ```bash
+  sudo ./install.sh reconfigure --tls --listen 192.0.2.10:8787
+  ```
+
+  Then open `https://192.0.2.10:8787` and accept the certificate once (fingerprint: `openssl x509 -in /opt/rackpilot/tls/cert.pem -noout -fingerprint -sha256`).
 
 Keep RackPilot on your LAN or VPN. Never publish it to the internet.
 

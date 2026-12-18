@@ -27,6 +27,39 @@ The warning list on **Overview** and **Systems** flags two cases:
 - `nut_source_on_shutdown_host`: a NUT source's host name matches a system that a plan can shut down and that is not marked always-on or control plane.
 - `nut_source_not_always_on`: a domain uses a source that you have not confirmed is on an always-on supply (the **"I verified this NUT source stays online through scheduled shutdowns"** checkbox on the source).
 
+## NUT primary on a PiKVM (read-only root)
+
+PiKVM OS keeps `/` read-only, so a few details differ from a normal Linux host. This is the tested layout for a Megatec/Voltronic USB UPS (`0665:5161`):
+
+1. Install the packages in maintenance mode. If `pacman -S nut` fails with 404 errors or the package needs newer libraries than the PiKVM has, run `pikvm-update` first. Installing NUT alone over an older system would be a partial upgrade.
+   ```bash
+   rw
+   pacman -S nut
+   systemctl restart systemd-udevd   # udevd only learns the new "nut" group after a restart
+   udevadm trigger --subsystem-match=usb --action=add
+   ```
+2. Keep NUT's sockets on tmpfs. `/var/lib/nut` is on the read-only root, so the driver cannot create its socket there:
+   ```ini
+   # /etc/nut/ups.conf
+   statepath = /run/nut
+   maxretry = 3
+   [ups]
+     driver = nutdrv_qx
+     port = auto
+     vendorid = 0665
+     productid = 5161
+
+   # /etc/nut/upsd.conf
+   STATEPATH /run/nut
+   LISTEN 0.0.0.0 3493
+   ```
+   Set `MODE=netserver` in `nut.conf`. Add one `upsmon secondary` user to `upsd.users` for the other hosts (mode 0640, group `nut`).
+3. `systemctl enable --now nut-driver-enumerator.path nut-driver-enumerator.service nut-server.service nut.target`. Check with `upsc ups@localhost`. Then run `ro`. If `ro` reports "busy", wait for `archlinux-keyring-wkd-sync` to finish.
+4. You do not need upsmon on the PiKVM. RackPilot orchestrates shutdowns, and the hosts' own upsmon (as secondaries) is the low-battery backstop. A PiKVM that shuts itself down would not power on again until its power is cycled.
+5. In RackPilot, add the source as **`127.0.0.1`, port 3493**. RackPilot refuses its own LAN address as an integration target (SSRF protection) but accepts an explicit loopback NUT server.
+
+`rackpilot-nut-helper` cannot write `/etc/nut` while the root is read-only, so configure NUT by hand on a PiKVM as shown above.
+
 ## Managed local NUT (optional)
 
 For option 2, RackPilot can write NUT's five files for a **dedicated, otherwise unconfigured** local install. You don't edit files by hand:

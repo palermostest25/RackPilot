@@ -3,6 +3,7 @@ package power
 
 import (
 	"context"
+	"net"
 	"testing"
 	"time"
 
@@ -191,5 +192,21 @@ func TestArmedOutageShutsDownAfterDebounceAndGrace(t *testing.T) {
 	log := r.world.CallLog()
 	if len(log) != 1 {
 		t.Fatalf("calls %v state %s", log, r.state())
+	}
+}
+
+// upsd usually listens on IPv4 only while "localhost" often resolves to ::1
+// first. A local source must use the IPv4 loopback whenever one exists.
+func TestLocalhostSourcePrefersIPv4(t *testing.T) {
+	ips, err := net.DefaultResolver.LookupIP(context.Background(), "ip4", "localhost")
+	if err != nil || len(ips) == 0 {
+		t.Skip("localhost has no IPv4 address here")
+	}
+	c, err := endpoint(context.Background(), model.NUTSource{Host: "localhost", Port: 3493})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if host, _, _ := net.SplitHostPort(c.Addr); net.ParseIP(host).To4() == nil {
+		t.Fatalf("localhost resolved to %s, want an IPv4 loopback", c.Addr)
 	}
 }

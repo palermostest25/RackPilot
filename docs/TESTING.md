@@ -65,6 +65,23 @@ The VM runs found and fixed two real installer bugs before release:
 
 They also showed that a short `x-systemd.device-timeout` can lose a slow USB drive at boot, so the PiKVM guide no longer recommends one.
 
+## First real-hardware install (PiKVM, owner-authorised)
+
+v0.1.1 was installed on a real **Raspberry Pi 4 PiKVM** (PiKVM OS, kvmd 4.246, aarch64 userland) with `install.sh install --pst --tls`. No spare drive was available, so it uses PST mode. Results:
+
+- Install, readiness check and enable at boot all succeeded. The root filesystem was back to read-only afterwards. PST is held writable only while the service runs.
+- The first attempt failed closed: the service's private mount namespace kept a read-only copy of PST (`open .rackpilot.lock: read-only file system`), and the installer left the incomplete install disabled for diagnosis. PST mode now skips mount-namespace sandboxing.
+- `kvmd-pst` accepts sessions only from its group, so the PST unit adds `SupplementaryGroups=kvmd-pst`.
+- NUT 2.8.5 `nutdrv_qx` on the same PiKVM reads a 2 kVA Voltronic-protocol UPS (`0665:5161`). RackPilot polls it through `127.0.0.1:3493`. `localhost` resolved to `::1` first while upsd listened on IPv4 only, so the endpoint resolver now prefers IPv4.
+- Proxmox VE 9.3.1 (a least-privilege `RackPilotPower` token, pinned certificate): connection test, capabilities and a 46-system inventory import passed. TrueNAS 25.10.8 (a dedicated API key, pinned certificate): connection test passed and graceful shutdown is advertised. A **dry-run** shutdown of all 47 systems simulated every step with the right method. No live power command was issued.
+
+Measured on the Pi 4 with 46 Proxmox systems, TrueNAS and the UPS being polled (120 s window):
+
+| Process | CPU | RSS | Disk writes |
+|---|---|---|---|
+| `rackpilot` | 0.78 % of one core | 22.6 MiB | 24 KiB |
+| `kvmd-pstrun` wrapper (PST mode only, Python) | idle | 48 MiB | none |
+
 ## Performance
 
 Measured on an x86-64 development container (Xeon, shared). These are **not** PiKVM numbers. ARM figures come from the CI `test-arm64` job. On a Raspberry Pi 4 class PiKVM, expect higher CPU per operation. Verify on your device (`systemctl status rackpilot` shows memory; `pidstat -p $(pidof rackpilot) 60 1` shows CPU).
@@ -82,7 +99,7 @@ Budget from the specification: < 100 MiB RSS (stretch < 60 MiB), < 2 % of one Pi
 
 ## Not tested
 
-- Any real UPS, BMC, Proxmox host, TrueNAS, PiKVM, Windows or macOS machine. See [COMPATIBILITY.md](COMPATIBILITY.md) and [COMMISSIONING.md](COMMISSIONING.md).
+- Live shutdown and startup against any real machine (only the connection tests, inventory and dry runs above have run on real hardware). Any real BMC, Windows or macOS machine. See [COMPATIBILITY.md](COMPATIBILITY.md) and [COMMISSIONING.md](COMMISSIONING.md).
 - Windows and macOS agents are cross-compiled. The service install scripts are syntax-checked, but no service lifecycle has been run on those OSes.
 - armv7 runs only under QEMU user emulation in CI.
 - Long-running stability beyond the benchmark windows. Reconnect storms are covered only at the unit level (NUT reconnect with backoff).

@@ -8,7 +8,8 @@ base=/opt/rackpilot
 unit=/etc/systemd/system/rackpilot.service
 action=${1:-install}
 if (($#)); then shift; fi
-yes=false pikvm=false
+yes=false pikvm=false pst=false tls=''
+pst_data=/var/lib/kvmd/pst/data/rackpilot
 data=/var/lib/rackpilot
 listen=127.0.0.1:8787
 origin=''
@@ -19,6 +20,8 @@ while (($#)); do
   case $1 in
     --yes) yes=true ;;
     --pikvm) pikvm=true ;;
+    --pst) pikvm=true pst=true data=$pst_data ;;
+    --tls) tls=tls ;;
     --data) data=${2:?}; shift ;;
     --listen) listen=${2:?}; want_listen=$listen; shift ;;
     --origin) origin=${2:?}; want_origin=$origin; shift ;;
@@ -35,7 +38,7 @@ case $action in
     if [[ -d $data ]]; then findmnt -T "$data"; fi
     exit ;;
   install|upgrade|rollback|uninstall|reconfigure) ;;
-  *) fail 'Usage: ./install.sh preflight|install|upgrade|rollback|uninstall|reconfigure [--yes] [--pikvm] [--data PATH] [--listen IPv4:PORT] [--origin https://host]' ;;
+  *) fail 'Usage: ./install.sh preflight|install|upgrade|rollback|uninstall|reconfigure [--yes] [--pikvm] [--pst | --data PATH] [--listen IPv4:PORT] [--origin https://host] [--tls]' ;;
 esac
 ((EUID == 0)) || fail 'Run as root.'
 [[ -d /run/systemd/system ]] || fail 'systemd required.'
@@ -47,7 +50,11 @@ check_listener() {
   port=${listen##*:}
   ((port >= 1024 && port <= 65535)) || fail 'Use port 1024–65535.'
   [[ ${listen%:*} != 0.0.0.0 ]] || fail 'Specify a single trusted interface.'
-  if [[ -z $origin && ${listen%:*} == 127.0.0.1 ]]; then
+  if [[ -n $tls ]]; then
+    # RackPilot serves HTTPS itself with a self-signed certificate for this address.
+    [[ -z $origin || $origin == "https://$listen" ]] || fail "With --tls the browser origin is https://$listen."
+    origin=https://$listen
+  elif [[ -z $origin && ${listen%:*} == 127.0.0.1 ]]; then
     origin=http://$listen
   elif [[ ! ( ${listen%:*} == 127.0.0.1 && $origin == "http://$listen" ) ]]; then
     [[ $origin =~ ^https://[a-zA-Z0-9.-]+(:[0-9]{1,5})?$ ]] || fail 'Set --origin to your private HTTPS proxy origin.'
@@ -55,7 +62,7 @@ check_listener() {
 }
 if [[ $action == install ]]; then
   [[ ! -e $unit && ! -e $base ]] || fail 'Existing installation. Use upgrade or inspect retained files.'
-  if $pikvm && [[ $data == /var/lib/rackpilot ]]; then
+  if $pikvm && ! $pst && [[ $data == /var/lib/rackpilot ]]; then
     if $yes; then fail 'Specify --data with a dedicated mounted volume.'; fi
     read -r -p 'Dedicated data mount path: ' data
   fi
@@ -64,14 +71,19 @@ if [[ $action == install ]]; then
   [[ -z $listeners ]] || fail "Port $port already in use."
 else
   [[ -f $base/config && -f $unit ]] || fail 'No managed installation.'
-  read -r data listen origin uuid <"$base/config"
+  read -r data listen origin uuid stored_tls <"$base/config"
+  if [[ $uuid == - ]]; then uuid=''; fi
+  if [[ $stored_tls == tls && $action != reconfigure ]]; then tls=tls; fi
   if [[ -n $uuid ]]; then pikvm=true; fi
+  if [[ $uuid == pst ]]; then pst=true; fi
   if [[ $action == reconfigure ]]; then
     old_port=${listen##*:}
-    [[ -n $want_listen || -n $want_origin ]] || fail 'Pass --listen and/or --origin.'
+    [[ -n $want_listen || -n $want_origin || ( -n $tls && $stored_tls != tls ) ]] || fail 'Pass --listen, --origin and/or --tls.'
+    if [[ -n $tls && $stored_tls != tls && -z $want_listen ]]; then origin=''; fi
+    if [[ $stored_tls == tls && -z $tls && -z $want_origin ]]; then tls=tls; fi
     if [[ -n $want_listen ]]; then
       listen=$want_listen
-      if [[ -z $want_origin && $origin == http://127.0.0.1:* ]]; then origin=''; fi
+      if [[ -z $want_origin && ( $origin == http://127.0.0.1:* || -n $tls ) ]]; then origin=''; fi
     fi
     if [[ -n $want_origin ]]; then origin=$want_origin; fi
     check_listener
@@ -82,11 +94,19 @@ else
   fi
 fi
 [[ $data =~ ^/([a-zA-Z0-9_-]+/)+[a-zA-Z0-9_-]+$ && $(realpath -m "$data") == "$data" ]] || fail 'Use a dedicated absolute, non-symlink path such as /mnt/rackpilot.'
-case $data in
+if $pst; then
+  [[ $data == "$pst_data" ]] || fail "PST mode stores data at $pst_data."
+else case $data in
   /etc/*|/proc/*|/sys/*|/dev/*|/run/*|/tmp/*|/usr/*|/home/*|/root/*|/opt/rackpilot*|/var/lib/kvmd*|/var/tmp/*) fail 'Unsafe data location.' ;;
-esac
+esac; fi
 if [[ $action != uninstall ]]; then
-  if $pikvm; then
+  if $pst; then
+    # PiKVM persistent storage: KVMD keeps it read-only and kvmd-pst makes it
+    # writable only while a kvmd-pstrun session holds it open.
+    command -v kvmd-pstrun >/dev/null || fail 'PST mode needs kvmd-pstrun (PiKVM OS).'
+    findmnt -nr -M /var/lib/kvmd/pst >/dev/null || fail 'PiKVM persistent storage is not mounted at /var/lib/kvmd/pst.'
+    uuid=pst
+  elif $pikvm; then
     # Stacked mounts of the same filesystem report one line each.
     mounted=$(findmnt -nr -M "$data" -o UUID | sort -u) || fail "Missing data mount: $data"
     [[ $mounted =~ ^[a-fA-F0-9-]+$ ]] || fail "Data mount $data must be exactly one filesystem with a UUID (found: ${mounted//$'\n'/, })."
@@ -97,7 +117,9 @@ if [[ $action != uninstall ]]; then
   while [[ ! -d $parent ]]; do parent=$(dirname "$parent"); done
   fs=$(findmnt -nr -T "$parent" -o FSTYPE)
   case $fs in ext[234]|xfs|btrfs|f2fs|zfs|bcachefs) ;; *) fail "Use a persistent local Linux filesystem, found $fs." ;; esac
-  findmnt -nr -T "$parent" -O rw >/dev/null || { [[ $parent == / && $pikvm == false ]] || fail 'Data storage must be writable.'; }
+  if ! $pst; then
+    findmnt -nr -T "$parent" -O rw >/dev/null || { [[ $parent == / && $pikvm == false ]] || fail 'Data storage must be writable.'; }
+  fi
   if [[ $action == install ]]; then
     if [[ -d $data ]]; then
       entries=$(find "$data" -mindepth 1 -maxdepth 1 ! -name lost+found -print -quit)
@@ -135,6 +157,10 @@ if ! $yes; then
   [[ $answer == "$action" ]] || exit 1
 fi
 
+# Runs a command with write access to the data storage.
+pstw() {
+  if $pst; then kvmd-pstrun -- "$@"; else "$@"; fi
+}
 root_ro() { findmnt -nr -M / -O ro >/dev/null; }
 restore_ro=false
 recover=none
@@ -142,10 +168,27 @@ switch_to() {
   ln -s "$1" "$base/next-$$"
   mv -Tf "$base/next-$$" "$base/current"
 }
+tls_dir=$base/tls
+curl_tls=() origin_scheme=http
+if [[ -n $tls ]]; then curl_tls=(--cacert "$tls_dir/cert.pem") origin_scheme=https; fi
+# Self-signed certificate for the listen address, kept across upgrades and
+# replaced only when the address changes.
+make_cert() {
+  local ip=${listen%:*} tmp
+  if [[ -s $tls_dir/cert.pem ]] && openssl x509 -in "$tls_dir/cert.pem" -noout -checkip "$ip" | grep -q 'does match'; then return 0; fi
+  command -v openssl >/dev/null || fail 'Install openssl for --tls.'
+  install -d -m 0755 "$tls_dir"
+  tmp=$(mktemp -d "$base/tls-new.XXXXXX")
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 \
+    -subj "/CN=RackPilot $(hostname)" -addext "subjectAltName=IP:$ip" \
+    -addext 'extendedKeyUsage=serverAuth' -keyout "$tmp/key.pem" -out "$tmp/cert.pem" 2>/dev/null
+  chown root:rackpilot "$tmp/key.pem"; chmod 0640 "$tmp/key.pem"; chmod 0644 "$tmp/cert.pem"
+  mv -f "$tmp/key.pem" "$tls_dir/key.pem"; mv -f "$tmp/cert.pem" "$tls_dir/cert.pem"; rmdir "$tmp"
+}
 ready() {
   local tries
   for ((tries=0; tries<30; tries++)); do
-    if systemctl is-active --quiet rackpilot.service && curl --noproxy '*' -fsS --max-time 2 "http://$listen/readyz" >/dev/null 2>&1; then return 0; fi
+    if systemctl is-active --quiet rackpilot.service && curl --noproxy '*' -fsS --max-time 2 "${curl_tls[@]}" "$origin_scheme://$listen/readyz" >/dev/null 2>&1; then return 0; fi
     sleep 1
   done
   echo 'Readiness failed. Inspect journalctl -u rackpilot.service.' >&2
@@ -167,8 +210,8 @@ restore() {
   sha256sum -c "$base/backup.sha256" || return 1
   systemctl stop rackpilot.service || return 1
   snapshot "$base/failed-$(date +%s)-$$.tar" || return 1
-  runuser -u rackpilot -- find "$data" -mindepth 1 -maxdepth 1 ! -name lost+found -exec rm -rf -- {} + || return 1
-  runuser -u rackpilot -- tar -C "$data" -xf - <"$base/backup.tar" || return 1
+  pstw runuser -u rackpilot -- find "$data" -mindepth 1 -maxdepth 1 ! -name lost+found -exec rm -rf -- {} + || return 1
+  pstw runuser -u rackpilot -- tar -C "$data" -xf - <"$base/backup.tar" || return 1
   switch_to "$previous" || return 1
   start
 }
@@ -202,7 +245,33 @@ fi
 write_unit() {
   mount_flag=''
   mount_check=''
-  if [[ -n $uuid ]]; then
+  exec_prefix=''
+  pst_deps=''
+  pst_group=''
+  restart=on-failure
+  tls_flags=''
+  # Mount-namespace hardening. Not used in PST mode: a private mount
+  # namespace keeps its own read-only copy of PST and never sees kvmd-pst
+  # remount it read-write. PiKVM's root is read-only there anyway.
+  sandbox="PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=$data
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true"
+  if [[ -n $tls ]]; then tls_flags="-tls-cert $tls_dir/cert.pem -tls-key $tls_dir/key.pem "; fi
+  if $pst; then
+    # The session ends (and RackPilot stops cleanly) when kvmd-pst restarts,
+    # for example during a PiKVM update, so restart even after a clean exit.
+    exec_prefix="$(command -v kvmd-pstrun) -- "
+    pst_deps=$'Wants=kvmd-pst.service\nAfter=kvmd-pst.service'
+    # kvmd-pst only accepts sessions from members of its group.
+    pst_group='SupplementaryGroups=kvmd-pst'
+    restart=always
+    sandbox=''
+  elif [[ -n $uuid ]]; then
     mount_flag=-require-mount
     # "+" runs only this check outside the sandbox: PrivateDevices hides
     # /dev/disk/by-uuid, which findmnt needs to resolve UUID=.
@@ -214,28 +283,23 @@ Description=RackPilot power controller
 Wants=network-online.target
 After=network-online.target
 RequiresMountsFor=$data
+$pst_deps
 StartLimitIntervalSec=300
 StartLimitBurst=5
 
 [Service]
 User=rackpilot
 Group=rackpilot
+$pst_group
 UMask=0077
 $mount_check
 ExecStartPre=$(command -v sha256sum) -c $base/marker
-ExecStart=$base/current/rackpilot -data $data $mount_flag -listen $listen -origin $origin -artifacts $base/current/agents
-Restart=on-failure
+ExecStart=$exec_prefix$base/current/rackpilot -data $data $mount_flag -listen $listen -origin $origin $tls_flags-artifacts $base/current/agents
+Restart=$restart
 RestartSec=10
 RuntimeDirectory=rackpilot
-PrivateTmp=true
-PrivateDevices=true
-ProtectSystem=strict
-ProtectHome=true
-ReadWritePaths=$data
+$sandbox
 NoNewPrivileges=true
-ProtectKernelTunables=true
-ProtectKernelModules=true
-ProtectControlGroups=true
 RestrictSUIDSGID=true
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 CapabilityBoundingSet=
@@ -268,7 +332,8 @@ case $action in
     cp "$unit" "$base/unit.previous"
     cp "$base/config" "$base/config.previous"
     write_unit
-    echo "$data $listen $origin $uuid" >"$base/config"
+    if [[ -n $tls ]]; then make_cert; fi
+    echo "$data $listen $origin ${uuid:--} $tls" >"$base/config"
     systemctl daemon-reload
     if ! systemctl restart rackpilot.service || ! ready; then
       echo 'New listener failed. Restoring previous unit.' >&2
@@ -306,12 +371,13 @@ if ! id rackpilot >/dev/null 2>&1; then
   useradd --system --user-group --home-dir /nonexistent --shell "$(command -v nologin)" rackpilot
 fi
 [[ $(id -u rackpilot) != 0 && $(id -gn rackpilot) == rackpilot && $(getent passwd rackpilot | cut -d: -f7) == */nologin ]] || fail 'Expected dedicated unprivileged rackpilot user and group.'
-install -d -m 0700 -o rackpilot -g rackpilot "$data"
+pstw install -d -m 0700 -o rackpilot -g rackpilot "$data"
 switch_to "$release"
-echo "$data $listen $origin $uuid" >"$base/config"
+echo "$data $listen $origin ${uuid:--} $tls" >"$base/config"
+if [[ -n $tls ]]; then make_cert; fi
 mount_flag=''
-if [[ -n $uuid ]]; then mount_flag=-require-mount; fi
-runuser -u rackpilot -- "$base/current/rackpilot" -init -data "$data" ${mount_flag:+"$mount_flag"}
+if [[ -n $uuid ]] && ! $pst; then mount_flag=-require-mount; fi
+pstw runuser -u rackpilot -- "$base/current/rackpilot" -init -data "$data" ${mount_flag:+"$mount_flag"}
 sha256sum "$data/.rackpilot-data" >"$base/marker"
 chmod 0644 "$base/marker"
 write_unit
