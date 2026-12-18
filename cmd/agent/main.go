@@ -9,6 +9,8 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,8 +32,9 @@ import (
 var version = "dev"
 
 type config struct {
-	Base, ID string
-	Seed     []byte
+	Base, ID       string
+	Seed           []byte
+	ControllerCert []byte
 }
 
 var client = &http.Client{Timeout: 12 * time.Second, Transport: &http.Transport{MaxIdleConns: 2, IdleConnTimeout: 45 * time.Second}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -72,7 +75,21 @@ func info() wire.Info {
 	platformInfo(&i)
 	return i
 }
-func enroll(base string) error {
+func trustController(cert []byte) error {
+	if len(cert) == 0 {
+		return nil
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(cert) {
+		return errors.New("invalid controller certificate")
+	}
+	client.Transport.(*http.Transport).TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+	return nil
+}
+func enroll(base string, cert []byte) error {
+	if err := trustController(cert); err != nil {
+		return err
+	}
 	var token string
 	if _, err := fmt.Fscan(io.LimitReader(os.Stdin, 128), &token); err != nil {
 		return errors.New("missing token")
@@ -92,7 +109,7 @@ func enroll(base string) error {
 		os.Remove(identityPath())
 		return fmt.Errorf("enrollment failed: %v", err)
 	}
-	if err = json.NewEncoder(file).Encode(config{base, id.ID, key.Seed()}); err != nil {
+	if err = json.NewEncoder(file).Encode(config{base, id.ID, key.Seed(), cert}); err != nil {
 		return err
 	}
 	if err = file.Sync(); err != nil {
@@ -197,8 +214,16 @@ func invoke(ctx context.Context, bin string, args ...string) error {
 	return exec.CommandContext(ctx, bin, args...).Run()
 }
 func run() error {
-	if len(os.Args) == 3 && os.Args[1] == "enroll" {
-		return enroll(strings.TrimSuffix(os.Args[2], "/"))
+	if (len(os.Args) == 3 || len(os.Args) == 4) && os.Args[1] == "enroll" {
+		var cert []byte
+		if len(os.Args) == 4 && os.Args[3] != "" {
+			var err error
+			cert, err = os.ReadFile(os.Args[3])
+			if err != nil || len(cert) == 0 {
+				return errors.New("missing controller certificate")
+			}
+		}
+		return enroll(strings.TrimSuffix(os.Args[2], "/"), cert)
 	}
 	if len(os.Args) == 2 && os.Args[1] == "version" {
 		fmt.Println(version)
@@ -209,6 +234,9 @@ func run() error {
 	}
 	c, err := load()
 	if err != nil {
+		return err
+	}
+	if err := trustController(c.ControllerCert); err != nil {
 		return err
 	}
 	return serve(c)

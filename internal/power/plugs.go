@@ -401,3 +401,25 @@ var supportedPlugs = []map[string]string{
 	{"source": "tapo", "label": "TP-Link Tapo (P100, P105, P110, P110M, P115)", "credentials": "Tapo app account email and password"},
 	{"source": "shelly", "label": "Shelly Gen2+ (Plus Plug, Plug S Gen3, Plus 1PM, Pro)", "credentials": "Device password, if authentication is enabled"},
 }
+
+// CheckRoutine uses cached telemetry only. Switching still performs its own
+// independent identity, load, mains and authorization checks at execution.
+func (s *Service) CheckRoutine(d model.Domain, o model.Outlet) error {
+	s.mu.RLock()
+	online := aggregate(d, s.readings, time.Now()).Online
+	s.mu.RUnlock()
+	if len(d.UPS) > 0 && !online {
+		return errors.New("Wait for fresh UPS readings on mains power.")
+	}
+	r, ok := s.plugReadings()[o.ID]
+	if !ok || r.Error != "" || r.DeviceID != o.DeviceID || time.Since(r.At) > 2*time.Minute || !r.On {
+		return errors.New("Check that the saved plug is connected, on and reporting.")
+	}
+	if r.Metered && r.PowerW <= 0 {
+		return errors.New("The plug reads 0 W. Check that the running hosts are actually plugged into it.")
+	}
+	if o.StandbyMaxW > 0 && !r.Metered {
+		return errors.New("The standby check needs a plug with a power meter.")
+	}
+	return nil
+}

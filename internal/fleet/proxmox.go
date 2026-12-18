@@ -21,8 +21,8 @@ import (
 )
 
 type pveRequest struct {
-	Action, ID, Revision, Appliance string
-	Major, VMID                     int
+	Action, ID, Revision, Appliance, DomainID string
+	Major, VMID                               int
 }
 
 func (f *Service) pve(ctx context.Context, q pveRequest) (any, error) {
@@ -101,6 +101,12 @@ type preview struct {
 }
 
 func (f *Service) importInventory(ctx context.Context, in model.Integration, inv *proxmox.Inventory, q pveRequest) (any, error) {
+	if q.DomainID != "" {
+		d, err := store.Get[model.Domain](ctx, f.st, store.KindDomain, q.DomainID)
+		if err != nil || d.SiteID != in.SiteID {
+			return nil, errors.New("choose a UPS group at the same site")
+		}
+	}
 	p := preview{Inventory: inv, New: []model.System{}, Existing: []string{}}
 	existing, err := store.List[model.System](ctx, f.st, store.KindSystem)
 	if err != nil {
@@ -131,6 +137,7 @@ func (f *Service) importInventory(ctx context.Context, in model.Integration, inv
 		m.Roles = []string{model.RoleObserve}
 		s.Methods = []model.Method{m}
 		s.SiteID = in.SiteID
+		s.DomainID = q.DomainID
 		s.ScheduleExcluded = true
 		s.Defaults()
 		if err := s.Validate(); err != nil {

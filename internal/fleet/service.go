@@ -26,12 +26,13 @@ import (
 )
 
 type Service struct {
-	st       *store.Store
-	v        *secrets.Vault
-	bus      *events.Bus
-	settings *settings.Service
-	demo     bool
-	dir      string
+	directOrigin, directCert string
+	st                       *store.Store
+	v                        *secrets.Vault
+	bus                      *events.Bus
+	settings                 *settings.Service
+	demo                     bool
+	dir                      string
 
 	mu       sync.Mutex
 	sessions map[string]*session

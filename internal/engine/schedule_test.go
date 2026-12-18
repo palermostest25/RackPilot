@@ -168,26 +168,28 @@ func TestSchedulerMissedOutsideCatchUp(t *testing.T) {
 }
 
 func TestSchedulerIgnoresOccurrencesBeforeActiveSince(t *testing.T) {
-	perth, _ := time.LoadLocation("Australia/Perth")
-	now := time.Date(2026, 12, 17, 23, 30, 0, 0, perth)
-	r, s, _ := schedRig(t, now)
-	ctx := context.Background()
-	sc, _ := store.Get[model.Schedule](ctx, r.st, store.KindSchedule, "s1")
-	since := now.Add(-5 * time.Minute) // created after the 23:00 occurrence
-	sc.ActiveSince = &since
-	if err := r.st.Put(ctx, store.KindSchedule, sc.ID, sc); err != nil {
-		t.Fatal(err)
+	for _, minute := range []int{7, 30} {
+		perth, _ := time.LoadLocation("Australia/Perth")
+		now := time.Date(2026, 12, 17, 23, minute, 0, 0, perth)
+		r, s, _ := schedRig(t, now)
+		ctx := context.Background()
+		sc, _ := store.Get[model.Schedule](ctx, r.st, store.KindSchedule, "s1")
+		since := now.Add(-5 * time.Minute) // created after the 23:00 occurrence
+		sc.ActiveSince = &since
+		if err := r.st.Put(ctx, store.KindSchedule, sc.ID, sc); err != nil {
+			t.Fatal(err)
+		}
+		s.Tick(ctx)
+		key := OccKey("s1", "2026-12-17", "shutdown")
+		if j, _ := JobByOccurrence(ctx, r.st, key); j != nil {
+			t.Fatal("job created for occurrence before schedule existed")
+		}
+		if _, ok := GetOverride(ctx, r.st, OvMissed, key); ok {
+			t.Fatal("occurrence before schedule existed reported as missed")
+		}
 	}
-	s.Tick(ctx)
-	key := OccKey("s1", "2026-12-17", "shutdown")
-	if j, _ := JobByOccurrence(ctx, r.st, key); j != nil {
-		t.Fatal("job created for occurrence before schedule existed")
-	}
-	if _, ok := GetOverride(ctx, r.st, OvMissed, key); ok {
-		t.Fatal("occurrence before schedule existed reported as missed")
-	}
-}
 
+}
 func TestSchedulerStartupRestoresOnlyWhatItStopped(t *testing.T) {
 	perth, _ := time.LoadLocation("Australia/Perth")
 	now := time.Date(2026, 12, 17, 22, 59, 59, 0, perth)

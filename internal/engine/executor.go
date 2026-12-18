@@ -443,8 +443,23 @@ func (e *Executor) tick(ctx context.Context, j *Job, inv *Inventory, cfg Config,
 					ready, blockedBy = false, "missing dependency"
 					continue
 				}
-				if graceDep(inv, s, ds) {
-					continue // the outlet step checks the grace period itself
+				if until := graceUntil(inv, j, s, ds); !until.IsZero() {
+					// Watch even while another load is still shutting down.
+					if s.Action == ActOutletOff && s.Deadline.IsZero() && e.Obs.Observe(ctx, inv, inv.Systems[ds.SystemID]).State != model.StateUnreachable {
+						blockedBy = ds.Name + " is no longer silent"
+					}
+					if s.Action == ActShutdown {
+						if e.Obs.Observe(ctx, inv, inv.Systems[ds.SystemID]).State != model.StateUnreachable {
+							blockedBy = ds.Name + " is no longer silent"
+						} else if e.Now().Before(until) {
+							ready = false
+							if s.LastError == "" {
+								s.LastError = "waiting for the shared plug grace period after " + ds.Name + " stopped answering"
+								_ = SaveStep(ctx, e.St, *s)
+							}
+						}
+					}
+					continue // issueOutlet independently checks all feeds before switching
 				}
 				if !ds.Succeeded() || (ds.State == StepSimulated && !j.DryRun) {
 					ready = false
@@ -681,9 +696,9 @@ func (p Plan) stepNote(idx int) string {
 	return ""
 }
 
-// hasTrustedObserver reports whether any observe method can give trusted
+// HasTrustedObserver reports whether any observe method can give trusted
 // evidence (hypervisor, BMC). Agent/probe-only systems cannot.
-func hasTrustedObserver(s model.System) bool {
+func HasTrustedObserver(s model.System) bool {
 	for _, m := range s.Methods {
 		if !m.HasRole(model.RoleObserve) {
 			continue
@@ -722,10 +737,10 @@ func (e *Executor) verify(ctx context.Context, j *Job, inv *Inventory, s *Step, 
 			return
 		}
 		// Systems without any trusted observer: the OS acknowledged and went
-		// silent. That completes the OS step but never authorises a power cut.
-		if sys.Kind != model.KindGuest && s.State == StepIssued && !hasTrustedObserver(sys) && obs.State == model.StateUnreachable && now.Sub(s.IssuedAt) >= cfg.SilentAfterAck {
-			s.State = StepDoneUnverified
-			s.LastError = "shutdown acknowledged and system went silent; no independent evidence of power-off (outlets on this system will not be cut)"
+		// silent. This alone never authorises a power cut.
+		if sys.Kind != model.KindGuest && s.State == StepIssued && !HasTrustedObserver(sys) && obs.State == model.StateUnreachable && now.Sub(s.IssuedAt) >= cfg.SilentAfterAck {
+			s.State, s.UpdatedAt = StepDoneUnverified, time.Now().UTC()
+			s.LastError = "shutdown acknowledged and system went silent; no independent evidence of power-off. Only an explicit outlet grace rule permits switching"
 			_ = SaveStep(ctx, e.St, *s)
 			e.emitStep(ctx, j, s, model.SevNotice, "step.done", sys.Name+": "+s.LastError)
 			return
@@ -911,6 +926,7 @@ func (e *Executor) issueOutlet(ctx context.Context, j *Job, inv *Inventory, s *S
 		}
 		var evidence []Observation
 		var silent []string
+		var waiting bool
 		for _, l := range loads {
 			ls := inv.Systems[l]
 			if ls.ControlPlane || ls.AlwaysOn || inv.Domains[ls.DomainID].AlwaysOn || ls.Paused(e.Now()) || !dependsOn(j, s, l) {
@@ -928,25 +944,30 @@ func (e *Executor) issueOutlet(ctx context.Context, j *Job, inv *Inventory, s *S
 			// Owner-set grace: a load that acknowledged its shutdown and then
 			// stopped answering counts as off once the grace period passes.
 			dep := loadStep(j, s, l)
-			if o.UnverifiedGraceMin <= 0 || dep == nil || dep.State != StepDoneUnverified {
+			until := graceUntil(inv, j, s, dep)
+			if until.IsZero() {
 				block(fmt.Sprintf("load %s is not confirmed off by independent evidence (observed %s, trusted=%v); not cutting", ls.Name, obs.State, obs.Trusted))
 				return
 			}
-			if obs.State == model.StateOn || obs.State == model.StateReady || obs.State == model.StateBooting {
-				block(fmt.Sprintf("load %s is answering again (observed %s); not cutting", ls.Name, obs.State))
+			if obs.State != model.StateUnreachable {
+				block(fmt.Sprintf("load %s is no longer silent (observed %s); not cutting", ls.Name, obs.State))
 				return
 			}
-			grace := time.Duration(o.UnverifiedGraceMin) * time.Minute
-			if wait := dep.UpdatedAt.Add(grace).Sub(e.Now()); wait > 0 {
+			now := e.Now()
+			if wait := until.Sub(now); wait > 0 {
 				if s.LastError == "" {
-					e.emitStep(ctx, j, s, model.SevInfo, "step.waiting", fmt.Sprintf("outlet %s: %s stopped answering after shutdown; cutting in %s", o.Name, ls.Name, wait.Round(time.Second)))
+					e.emitStep(ctx, j, s, model.SevInfo, "step.waiting", fmt.Sprintf("outlet %s: %s stopped answering after shutdown, recheck in %s", o.Name, ls.Name, wait.Round(time.Second)))
 				}
-				s.Deadline = e.Now().Add(min(wait, 15*time.Second)).UTC()
+				s.Deadline = now.Add(min(wait, 15*time.Second)).UTC()
 				s.LastError = fmt.Sprintf("waiting %d min after %s stopped answering", o.UnverifiedGraceMin, ls.Name)
-				_ = SaveStep(ctx, e.St, *s)
-				return
+				waiting = true
+				continue
 			}
 			silent = append(silent, ls.Name)
+		}
+		if waiting {
+			_ = SaveStep(ctx, e.St, *s)
+			return
 		}
 		for _, obs := range evidence {
 			if !freshOff(obs, cfg) {
@@ -1022,14 +1043,54 @@ func (e *Executor) issueOutlet(ctx context.Context, j *Job, inv *Inventory, s *S
 	e.emitStep(ctx, j, s, model.SevNotice, "step.done", fmt.Sprintf("outlet %s switched %s", o.Name, want))
 }
 
-// graceDep reports whether an outlet-off step may start although a load
-// step finished unverified, because the outlet has an owner grace period.
-func graceDep(inv *Inventory, s, dep *Step) bool {
-	if s.Action != ActOutletOff || dep.Action != ActShutdown || dep.State != StepDoneUnverified {
-		return false
+// graceUntil is scoped to one acknowledged shutdown and one planned cut.
+// A storage server may be asked to shut down after a physical client on
+// the very same strip has remained silent for the full owner-set delay.
+// This never satisfies guest, unrelated dependency or startup checks.
+func graceUntil(inv *Inventory, j *Job, s, dep *Step) time.Time {
+	var none time.Time
+	if dep == nil || dep.Action != ActShutdown || dep.State != StepDoneUnverified ||
+		dep.Attempts == 0 || dep.IssuedAt.IsZero() || dep.UpdatedAt.IsZero() ||
+		dep.Evidence.State != model.StateUnreachable || dep.Evidence.Source == "operator" ||
+		dep.Method == string(model.MManual) || dep.Method == "" || j.DryRun {
+		return none
 	}
-	o, ok := inv.Outlets[s.SystemID]
-	return ok && o.UnverifiedGraceMin > 0
+	client, ok := inv.Systems[dep.SystemID]
+	if !ok || client.ParentID != "" || client.Kind == model.KindGuest || client.AlwaysOn || client.ControlPlane || HasTrustedObserver(client) || len(client.OutletIDs) != 1 {
+		return none
+	}
+	o, ok := inv.Outlets[client.OutletIDs[0]]
+	if !ok || o.DomainID != client.DomainID || inv.Domains[o.DomainID].AlwaysOn || o.AlwaysOn || !o.CutEnabled || !o.Commissioned || o.UnverifiedGraceMin <= 0 {
+		return none
+	}
+	since := dep.UpdatedAt
+	if dep.IssuedAt.After(since) {
+		since = dep.IssuedAt
+	}
+	until := since.Add(time.Duration(o.UnverifiedGraceMin) * time.Minute)
+	if s.Action == ActOutletOff && s.SystemID == o.ID {
+		return until
+	}
+	switch client.Kind {
+	case model.KindProxmoxNode, model.KindServer, model.KindLinux, model.KindWindows, model.KindMacOS:
+	default:
+		return none
+	}
+	storage := inv.Systems[s.SystemID]
+	if s.Action != ActShutdown || !j.Meta.OutletCut || !o.SmartPlug() ||
+		(storage.Kind != model.KindNAS && storage.Kind != model.KindTrueNAS) ||
+		storage.ParentID != "" || storage.DomainID != o.DomainID ||
+		len(storage.OutletIDs) != 1 || storage.OutletIDs[0] != o.ID || !dependsOn(j, s, client.ID) {
+		return none
+	}
+	for i := range j.Steps {
+		cut := &j.Steps[i]
+		if cut.Action == ActOutletOff && cut.SystemID == o.ID && cut.State == StepPending &&
+			dependsOn(j, cut, storage.ID) && dependsOn(j, cut, client.ID) {
+			return until
+		}
+	}
+	return none
 }
 
 // loadStep returns the shutdown step for a load that s depends on.

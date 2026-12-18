@@ -6,6 +6,12 @@ RackPilot is a self-hosted controller for graceful rack power management. It rea
 
 *Screenshots come from the built-in demo and show **simulated sample data**, not real hardware.*
 
+## Start here
+
+Owners and admins land in **Simple**. Open **Add host** to connect a machine, then **Night routine** to choose the strip, shutdown and restore times, and optional UPS protection. Review the plan and save a practice schedule before arming. **Expert** opens the full inventory, integrations and settings. Switching views only changes navigation.
+
+[Adding a host](docs/ONBOARDING.md#add-a-host) · [One strip and a nightly schedule](docs/SMART-PLUGS.md#simple-view)
+
 ## What it does
 
 - **UPS & NUT**: live status, history and capability lists from one or more `upsd` servers (RFC 9271, optional STARTTLS with certificate pinning). Destructive instant commands are classified and need explicit confirmation. An optional root helper manages a dedicated local NUT install through the web UI.

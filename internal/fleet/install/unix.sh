@@ -16,7 +16,11 @@ if [ -e "$bin" ] || [ -e "$dir" ]; then
  exit 1
 fi
 mkdir -m 700 "$dir"
-curl -fsS --proto '=https' --max-time 120 "$base/api/v1/enroll/download/$artifact" -o "$dir/download"
+if [ -n "${4:-}" ]; then
+  curl --cacert "$4" -fsS --proto '=https' --max-time 120 "$base/api/v1/enroll/download/$artifact" -o "$dir/download"
+else
+  curl -fsS --proto '=https' --max-time 120 "$base/api/v1/enroll/download/$artifact" -o "$dir/download"
+fi
 if command -v sha256sum >/dev/null; then
  actual=$(sha256sum "$dir/download")
 else
@@ -31,7 +35,7 @@ IFS= read -r code
 stty echo
 trap - EXIT
 echo
-printf '%s\n' "$code" | "$dir/download" enroll "$base"
+printf '%s\n' "$code" | "$dir/download" enroll "$base" "${4:-}"
 unset code
 case "$artifact" in
  *linux*)

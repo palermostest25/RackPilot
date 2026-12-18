@@ -32,8 +32,10 @@ import (
 type Options struct {
 	Demo                       bool
 	Version, Origin, Artifacts string
+	DirectCert                 []byte
 }
 type App struct {
+	enrollmentURL             func() string
 	st                        *store.Store
 	vault                     *secrets.Vault
 	cfg                       *settings.Service
@@ -72,6 +74,8 @@ func New(parent context.Context, st *store.Store, v *secrets.Vault, opt Options)
 		builtin.Register(reg)
 	}
 	fl := fleet.New(st, v, a.bus, cfg, reg, opt.Demo, opt.Artifacts)
+	fl.DirectTLS(opt.Origin, opt.DirectCert)
+	a.enrollmentURL = fl.ControllerURL
 	fl.Register(a.mux)
 	if !opt.Demo {
 		reg.Register(wol.Adapter{Relay: fl.Relay})

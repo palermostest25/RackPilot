@@ -112,3 +112,50 @@ test("a Tapo smart plug can be connected as an outlet", async ({ page }) => {
   await expect(page.locator("div.between", { hasText: "Night strip" }).getByText(/P110M · on/).first()).toBeVisible();
   expect(errors).toEqual([]);
 });
+
+test("Simple and Expert views, guided host setup", async ({page})=>{
+  const errors=watch(page)
+  await page.goto("/")
+  await expect(page.locator("h1")).toHaveText("Night routine")
+  await page.getByRole("button",{name:"Expert",exact:true}).click()
+  await expect(page.locator("h1")).toHaveText("Overview")
+  await page.goto("/")
+  await expect(page.locator("h1")).toHaveText("Overview")
+  await page.getByRole("button",{name:"Simple",exact:true}).click()
+  await page.getByRole("link",{name:"Add host",exact:true}).last().click()
+  await page.getByRole("button",{name:"Windows",exact:true}).click()
+  await expect(page.getByText(/No SSH password needed/)).toBeVisible()
+  await page.getByLabel("Host name").fill("Office "+test.info().project.name)
+  await page.getByLabel("Powered by").selectOption("")
+  await page.getByRole("button",{name:/Save host and get installer/}).click()
+  await expect(page.getByText(/Elevated 64-bit PowerShell/)).toBeVisible()
+  await expect(page.getByRole("button",{name:/Generate installer/})).toBeDisabled()
+  expect(errors).toEqual([])
+})
+
+test("review nightly strip and require explicit confirmation",async({page})=>{
+  const errors=watch(page)
+  await page.goto("/#simple")
+  await expect(page.locator("h1")).toHaveText("Night routine")
+  await page.evaluate(async()=>{
+    const {csrf}=await (await fetch("/api/v1/session")).json()
+    const state=await (await fetch("/api/v1/state")).json()
+    if(state.outlets.length)return
+    const post=async(path:string,body:any)=>(await fetch("/api/v1/"+path,{method:"POST",headers:{"Content-Type":"application/json","X-CSRF-Token":csrf},body:JSON.stringify(body)})).json()
+    const o=await post("save",{kind:"outlet",value:{name:"Routine strip",source:"tapo",domain_id:"rack",always_on:true,host:"192.0.2.6",unverified_grace_min:10}})
+    await post("power/plug",{plug:{id:o.id,source:o.source,host:o.host,username:"demo@example.invalid",password:"simulated"}})
+  })
+  await page.reload()
+  await page.getByLabel("Restore power",{exact:true}).fill("06:00")
+  for(const name of [/Compute 01/,/Archive/]){
+    const c=page.getByRole("checkbox",{name})
+    if(!await c.isChecked())await c.check()
+  }
+  await page.getByLabel(/Also protect/).check()
+  await page.getByRole("button",{name:"Review routine"}).click()
+  await expect(page.getByText(/Before you enable/)).toBeVisible()
+  await expect(page.getByRole("button",{name:"Enable routine"})).toBeDisabled()
+  await expect(page.getByText(/Connection and plan checks passed/)).toBeVisible()
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width)
+  expect(errors).toEqual([])
+})

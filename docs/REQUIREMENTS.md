@@ -7,7 +7,16 @@ Each mandatory feature from the product specification is mapped to its code, the
 - **hw**: hardware verification required. The code and its fakes are tested, but it has not run against a real device of that type.
 - **unsupported**: deliberately not built. The reason is given.
 
-No feature listed here has been exercised against the owner's real hardware.
+Hardware status refers to end-to-end power operations. A read-only connection check does not verify shutdown or restoration.
+
+## Guided setup
+
+| Requirement | Code | Tests | Status |
+|---|---|---|---|
+| Simple and Expert navigation, guided host setup | `web/src/Simple.tsx`, `web/src/Fleet.tsx` | desktop and mobile Playwright | tested |
+| Review before atomic schedule, plug, optional outage and master activation | `internal/server/routine.go` | `TestSimpleRoutine`, Playwright | simulated |
+| Agent installer using direct HTTPS with a self-signed controller | `internal/fleet/install.go`, `cmd/agent` | `TestSelfSignedInstaller` | tested on Linux with a TLS fixture, **hw** |
+| Ordered physical server and storage shutdown on a shared plug | `internal/engine/executor.go`, `guards.go` | `TestStorageShutdownOnSharedStrip`, `TestGraceRequiresAcknowledgedPhysicalShutdown` | simulated, **hw** |
 
 ## Architecture and resource budget (§6)
 

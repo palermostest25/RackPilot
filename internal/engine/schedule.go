@@ -270,10 +270,10 @@ func (s *Scheduler) handleShutdown(ctx context.Context, sc model.Schedule, o Occ
 		delay, _ = strconv.Atoi(v)
 	}
 	at := o.At.Add(time.Duration(delay) * time.Minute)
+	if sc.ActiveSince != nil && at.Before(*sc.ActiveSince) {
+		return // Never catch up a shutdown that predates activation.
+	}
 	if now.Sub(at) > catch {
-		if sc.ActiveSince != nil && at.Before(*sc.ActiveSince) {
-			return // occurrence predates the schedule; nothing was missed
-		}
 		_ = SetOverride(ctx, s.St, OvMissed, o.Key, now.Format(time.RFC3339), "scheduler")
 		s.Bus.Emit(ctx, events.Event{Severity: model.SevWarning, Category: "schedule.missed", Target: sc.ID, Message: fmt.Sprintf("%s: shutdown due %s was missed (controller not running); skipped instead of running late", sc.Name, at.In(s.Loc()).Format("Mon 15:04"))})
 		return

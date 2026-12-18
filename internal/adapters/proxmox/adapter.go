@@ -15,6 +15,7 @@ import (
 
 	"github.com/palermostest25/RackPilot/internal/adapters"
 	"github.com/palermostest25/RackPilot/internal/model"
+	"github.com/palermostest25/RackPilot/internal/netx"
 )
 
 // Pool caches API clients per integration.
@@ -269,7 +270,7 @@ func (a NodeAdapter) Observe(ctx context.Context, t adapters.Target) (model.Evid
 	}
 	st, err := c.NodeStatus(ctx, nodeName(t))
 	if err != nil {
-		return adapters.Ev(t, model.StateUnreachable, false, "API not answering: "+err.Error()), err
+		return adapters.Ev(t, netx.APIAvailability(err), false, "API not answering: "+err.Error()), err
 	}
 	up, ok := st["uptime"].(float64)
 	if !ok {

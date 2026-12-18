@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Copy, ShieldCheck, Monitor, RefreshCw } from "lucide-react";
+import { Action } from "./ui";
 import { api, notify, type Props } from "./shared";
 
 export function Command({ text, label }: { text: string; label: string }) {
@@ -31,11 +32,86 @@ const platforms: Record<string, string> = {
   windows: "Windows / Server",
   darwin: "macOS",
 };
-function Agents({ data, refresh }: Props) {
+// Only offer this shortcut on an unmodified, monitoring-only host.
+export function HostPermission({
+  data,
+  refresh,
+  id,
+  agent,
+}: Props & { id: string; agent?: string }) {
+  const s = data.systems.find((x: any) => x.id === id);
+  const method = s?.methods?.[0];
+  if (
+    !s ||
+    s.always_on ||
+    s.control_plane ||
+    s.parent_id ||
+    s.methods?.length !== 1 ||
+    (agent
+      ? method.type !== "agent" || method.params?.agent_id !== agent
+      : method.type !== "truenas")
+  )
+    return null;
+  if (!s.schedule_excluded && method.roles?.includes("shutdown"))
+    return <a href="#simple">Choose this host in Night routine →</a>;
+  if (
+    data.settings["automation.armed"] ||
+    !s.schedule_excluded ||
+    method.roles?.join() !== "observe"
+  )
+    return <a href="#systems">Review shutdown permission in Systems →</a>;
+  return (
+    <div className="stack">
+      <small>
+        Monitoring only. Allowing shutdown makes this host eligible for
+        schedules and outage protection. You still choose the hosts on the
+        strip.
+      </small>
+      <Action
+        question={
+          "Allow graceful shutdown of " +
+          s.name +
+          " and include it in schedules? No command will be sent now."
+        }
+        run={async () => {
+          const [result] = await api("test", { id });
+          if (!result?.ok)
+            throw Error(result?.message || "Check the connection first.");
+          if (
+            !result.capabilities?.some(
+              (c: any) =>
+                ["shutdown", "graceful_shutdown"].includes(c.name) &&
+                c.safe &&
+                c.supported,
+            )
+          )
+            throw Error(
+              "Shutdown support could not be verified. Check the host in Systems.",
+            );
+          await api("save", {
+            kind: "system",
+            value: {
+              ...s,
+              schedule_excluded: false,
+              methods: [{ ...method, roles: ["observe", "shutdown"] }],
+            },
+          });
+          refresh();
+          notify("Permission saved. Select the host in Night routine.");
+        }}
+      >
+        Check connection and allow graceful shutdown
+      </Action>
+    </div>
+  );
+}
+export function Agents({ data, refresh, initial }: Props & { initial?: any }) {
   const [agents, setAgents] = useState<any[]>([]),
-    [system, setSystem] = useState(""),
-    [os, setOS] = useState("linux"),
-    [arch, setArch] = useState("amd64"),
+    [system, setSystem] = useState(initial?.id || ""),
+    [os, setOS] = useState(
+      initial?.kind === "macos" ? "darwin" : initial?.kind || "linux",
+    ),
+    [arch, setArch] = useState(initial?.kind === "macos" ? "arm64" : "amd64"),
     [issued, issue] = useState<any>(),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
@@ -102,23 +178,35 @@ function Agents({ data, refresh }: Props) {
     <div className="stack">
       <section className="card stack">
         <div className="between">
-          <h2>Enroll a host</h2>
+          <h2>{initial ? "Install on " + initial.name : "Enroll a host"}</h2>
           <span className="badge">
             <ShieldCheck size={14} /> Outbound HTTPS
           </span>
         </div>
-        <p>
-          Choose a <a href="#systems">system</a> and run the verified installer
-          on that host. Compare fingerprints before approving. For appliances,
-          use a supported API in Systems.
-        </p>
+        {initial ? (
+          <p>
+            Choose the processor, then generate the command. Run it on{" "}
+            {initial.name} and paste the code when prompted. No SSH credentials
+            needed.
+          </p>
+        ) : (
+          <p>
+            Choose a <a href="#systems">system</a> and run the verified
+            installer on that host. Compare fingerprints before approving. For
+            appliances, use a supported API in Systems.
+          </p>
+        )}
         {data.demo ? (
           <div className="notice">
             Demo mode blocks downloads, enrollment and power requests to real
             hosts.
           </div>
+        ) : !data.settings["auth.enrollment_enabled"] ? (
+          <div className="notice warn">
+            Enable agent enrollment in <a href="#settings">Settings</a> first.
+          </div>
         ) : (
-          !data.settings["general.base_url"]?.startsWith("https://") && (
+          !data.enrollment_url?.startsWith("https://") && (
             <div className="notice warn">
               Set a trusted HTTPS Controller URL in{" "}
               <a href="#settings">Settings</a> first.
@@ -130,40 +218,45 @@ function Agents({ data, refresh }: Props) {
           disabled={busy}
           style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}
         >
-          <label>
-            Target system
-            <select
-              value={system}
-              onChange={(e) => {
-                issue(undefined);
-                setSystem(e.target.value);
-              }}
-            >
-              <option value="">Select a system</option>
-              {systems.map((s) => (
-                <option value={s.id} key={s.id}>
-                  {s.name} · {s.kind}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Platform
-            <select
-              value={os}
-              onChange={(e) => {
-                issue(undefined);
-                setOS(e.target.value);
-                setArch("amd64");
-              }}
-            >
-              {Object.entries(platforms).map(([k, v]) => (
-                <option key={k} value={k}>
-                  {v}
-                </option>
-              ))}
-            </select>
-          </label>
+          {!initial && (
+            <>
+              {" "}
+              <label>
+                Target system
+                <select
+                  value={system}
+                  onChange={(e) => {
+                    issue(undefined);
+                    setSystem(e.target.value);
+                  }}
+                >
+                  <option value="">Select a system</option>
+                  {systems.map((s) => (
+                    <option value={s.id} key={s.id}>
+                      {s.name} · {s.kind}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Platform
+                <select
+                  value={os}
+                  onChange={(e) => {
+                    issue(undefined);
+                    setOS(e.target.value);
+                    setArch("amd64");
+                  }}
+                >
+                  {Object.entries(platforms).map(([k, v]) => (
+                    <option key={k} value={k}>
+                      {v}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </>
+          )}
           <label>
             Architecture
             <select
@@ -173,8 +266,10 @@ function Agents({ data, refresh }: Props) {
                 setArch(e.target.value);
               }}
             >
-              <option value="amd64">x86-64</option>
-              <option value="arm64">ARM64</option>
+              <option value="amd64">Intel / AMD (64-bit)</option>
+              <option value="arm64">
+                {os === "darwin" ? "Apple silicon" : "ARM64"}
+              </option>
               {os === "linux" && <option value="armv7">ARMv7</option>}
             </select>
           </label>
@@ -186,11 +281,17 @@ function Agents({ data, refresh }: Props) {
               : os === "linux"
                 ? "sudo · curl · systemd 247+ · polkit"
                 : "sudo · curl · launchd"}{" "}
-            · Trusted system CA required
+            · HTTPS certificate checked
           </small>
           <button
             className="primary"
-            disabled={!system || busy || data.demo}
+            disabled={
+              !system ||
+              busy ||
+              data.demo ||
+              !data.settings["auth.enrollment_enabled"] ||
+              !data.enrollment_url?.startsWith("https://")
+            }
             onClick={generate}
           >
             Generate installer
@@ -228,12 +329,12 @@ function Agents({ data, refresh }: Props) {
                 text={issued.Inspect}
               />
               <pre>{issued.Source}</pre>
+              <p>{issued.Logs}</p>
+              <Command
+                label="Uninstall locally after revocation"
+                text={issued.Uninstall}
+              />
             </details>
-            <p>{issued.Logs}</p>
-            <Command
-              label="Uninstall locally after revocation"
-              text={issued.Uninstall}
-            />
             <button onClick={() => issue(undefined)}>
               Hide installer and code
             </button>
@@ -248,73 +349,83 @@ function Agents({ data, refresh }: Props) {
           </button>
         </div>
         <p className="muted">
-          Approval enables observation. Add the shutdown role in Systems after
-          testing. An offline agent never proves power is off. To rotate keys,
-          revoke, uninstall locally and enroll again.
+          {initial
+            ? "Compare the fingerprint below with the one printed on the host. Approval starts monitoring only."
+            : "Approval enables observation. Add the shutdown role in Systems after testing. An offline agent never proves power is off. To rotate keys, revoke, uninstall locally and enroll again."}
         </p>
-        {!agents.length && (
+        {!agents.some((a) => !initial || a.SystemID === system) && (
           <p>
             No identities yet. Pending agents appear here after installation.
           </p>
         )}
-        {agents.map((a) => (
-          <div className="notice" key={a.ID}>
-            <div className="between">
-              <strong>
-                <Monitor size={16} /> {a.Info.Hostname} → {name(a.SystemID)}
-              </strong>
-              <span className={"badge " + (a.Online ? "good" : "warn")}>
-                {a.Status} · {a.Online ? "signed heartbeat" : "offline"}
-              </span>
-            </div>
-            <p>
-              {a.Info.OS} {a.Info.Release} · {a.Info.Arch} · agent{" "}
-              {a.Info.Version} · uptime {Math.floor(a.Info.Uptime / 60)} min
-            </p>
-            <p>
-              {a.Seen
-                ? "Seen " + new Date(a.Seen * 1000).toLocaleString()
-                : "Awaiting heartbeat"}{" "}
-              · {a.Info.MACs?.join(", ")}
-            </p>
-            <pre>SHA-256 {a.Fingerprint}</pre>
-            {a.Info.Warning && <p>{a.Info.Warning}</p>}
-            {a.Info.LastResult && <p>{a.Info.LastResult}</p>}
-            <details>
-              <summary>Service diagnostics and removal</summary>
-              <p>{a.Logs}</p>
-              <Command
-                label="Uninstall locally after revocation"
-                text={a.Uninstall}
-              />
-            </details>
-            <div className="row">
-              {a.Status === "pending" && (
-                <button
-                  className="primary"
-                  disabled={busy || !a.Online}
-                  onClick={() => decide(a, "approve")}
-                >
-                  Approve matching fingerprint
-                </button>
+        {agents
+          .filter((a) => !initial || a.SystemID === system)
+          .map((a) => (
+            <div className="notice" key={a.ID}>
+              <div className="between">
+                <strong>
+                  <Monitor size={16} /> {a.Info.Hostname} → {name(a.SystemID)}
+                </strong>
+                <span className={"badge " + (a.Online ? "good" : "warn")}>
+                  {a.Status} · {a.Online ? "signed heartbeat" : "offline"}
+                </span>
+              </div>
+              <p>
+                {a.Info.OS} {a.Info.Release} · {a.Info.Arch} · agent{" "}
+                {a.Info.Version} · uptime {Math.floor(a.Info.Uptime / 60)} min
+              </p>
+              <p>
+                {a.Seen
+                  ? "Seen " + new Date(a.Seen * 1000).toLocaleString()
+                  : "Awaiting heartbeat"}{" "}
+                · {a.Info.MACs?.join(", ")}
+              </p>
+              <pre>SHA-256 {a.Fingerprint}</pre>
+              {a.Info.Warning && <p>{a.Info.Warning}</p>}
+              {a.Info.LastResult && <p>{a.Info.LastResult}</p>}
+              {initial && a.Status === "approved" && a.Online && (
+                <HostPermission
+                  data={data}
+                  refresh={refresh}
+                  id={system}
+                  agent={a.ID}
+                />
               )}
-              {a.Status !== "revoked" && (
-                <button
-                  disabled={busy}
-                  className="danger"
-                  onClick={() => decide(a, "revoke")}
-                >
-                  Revoke
-                </button>
-              )}
+              <details>
+                <summary>Service diagnostics and removal</summary>
+                <p>{a.Logs}</p>
+                <Command
+                  label="Uninstall locally after revocation"
+                  text={a.Uninstall}
+                />
+              </details>
+              <div className="row">
+                {a.Status === "pending" && (
+                  <button
+                    className="primary"
+                    disabled={busy || !a.Online}
+                    onClick={() => decide(a, "approve")}
+                  >
+                    Approve matching fingerprint
+                  </button>
+                )}
+                {a.Status !== "revoked" && (
+                  <button
+                    disabled={busy}
+                    className="danger"
+                    onClick={() => decide(a, "revoke")}
+                  >
+                    Revoke
+                  </button>
+                )}
+              </div>
             </div>
-          </div>
-        ))}
+          ))}
       </section>
     </div>
   );
 }
-function Setup() {
+export function Setup() {
   const [major, setMajor] = useState(9),
     [commands, setCommands] = useState<any>();
   useEffect(() => {
@@ -474,11 +585,16 @@ function Diagnostics({ report }: { report: any }) {
     </section>
   );
 }
-function Proxmox({ data, refresh }: Props) {
+export function Proxmox({
+  data,
+  refresh,
+  initial,
+  domain,
+}: Props & { initial?: string; domain?: string }) {
   const connections = (data.integrations ?? []).filter((i: any) =>
     ["proxmox_node", "proxmox_guest"].includes(i.type),
   );
-  const [id, select] = useState(""),
+  const [id, select] = useState(initial || ""),
     [preview, setPreview] = useState<any>(),
     [report, setReport] = useState<any>(),
     [busy, setBusy] = useState(false),
@@ -492,6 +608,7 @@ function Proxmox({ data, refresh }: Props) {
       const v = await api("fleet/proxmox", {
         Action,
         ID: id,
+        DomainID: id === initial ? domain : undefined,
         Revision: preview?.Revision,
         VMID,
         Appliance,
@@ -521,9 +638,20 @@ function Proxmox({ data, refresh }: Props) {
       <section className="card stack">
         <h2>Cluster inventory</h2>
         <p>
-          Add a Proxmox API connection in <a href="#systems">Systems</a> with an
-          HTTPS endpoint, verified certificate or SHA-256 pin, token ID and
-          secret. Keep one connection per cluster to preserve guest mapping.
+          {initial ? (
+            <>
+              Preview the nodes and guests, then import them for monitoring. Use{" "}
+              <a href="#systems">Systems</a> to enable individual shutdown
+              methods.
+            </>
+          ) : (
+            <>
+              Add a Proxmox API connection in <a href="#systems">Systems</a>{" "}
+              with an HTTPS endpoint, verified certificate or SHA-256 pin, token
+              ID and secret. Keep one connection per cluster to preserve guest
+              mapping.
+            </>
+          )}
         </p>
         {data.demo && (
           <div className="notice">

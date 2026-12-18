@@ -246,3 +246,16 @@ func DeviceClient(c model.TLSConfig, host string, timeout time.Duration) (*http.
 	hc.Transport.(*http.Transport).DialContext = d.DialContext
 	return hc, nil
 }
+
+// APIAvailability distinguishes connection failure from an API that replied
+// with an error. Authentication, identity and malformed responses must never
+// count as silence during an outlet grace period.
+func APIAvailability(err error) model.PowerState {
+	var op *net.OpError
+	var dns *net.DNSError
+	if errors.As(err, &op) && op.Op == "dial" && !errors.As(err, &dns) && !errors.Is(err, ErrBlockedAddress) &&
+		(op.Timeout() || errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.ENETUNREACH)) {
+		return model.StateUnreachable
+	}
+	return model.StateUnknown
+}

@@ -6,6 +6,8 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -302,5 +304,37 @@ func TestWakeRelayDeliveredOnlyToApprovedAgent(t *testing.T) {
 	}
 	if r, _ := a.beat(t, f, ""); r.Wake != nil {
 		t.Fatal("wake delivered twice")
+	}
+}
+
+func TestSelfSignedInstaller(t *testing.T) {
+	f, id := newFleet(t)
+	if _, err := f.settings.Update(t.Context(), map[string]any{"general.base_url": ""}); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	f.Register(mux)
+	ts := httptest.NewTLSServer(mux)
+	defer ts.Close()
+	f.DirectTLS("https://bad.example.invalid", ts.Certificate().Raw)
+	if f.ControllerURL() != "" {
+		t.Fatal("wrong identity accepted")
+	}
+	f.DirectTLS(ts.URL, ts.Certificate().Raw)
+	v, err := f.issue(t.Context(), request{SystemID: id, OS: "linux", Arch: "amd64"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := v.(installer)
+	if strings.Contains(in.Command, in.Token) || !strings.Contains(in.Command, "--cacert") {
+		t.Fatal("installer trust or secret handling")
+	}
+	if _, err := exec.LookPath("curl"); err != nil {
+		t.Skip("curl unavailable")
+	}
+	cmd := exec.Command("sh", "-c", in.Inspect)
+	cmd.Env = append(os.Environ(), "NO_PROXY=*")
+	if out, err := cmd.Output(); err != nil || string(out) != in.Source {
+		t.Fatalf("failed verified download: %v", err)
 	}
 }

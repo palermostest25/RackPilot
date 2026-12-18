@@ -713,7 +713,7 @@ function Domain({
     </section>
   );
 }
-function Outlet({
+export function Outlet({
   value,
   done,
   data,
@@ -770,25 +770,24 @@ function Outlet({
       ["on", "off"].includes(b.status?.toLowerCase());
   const systems = data.systems.filter((a: any) => a.outlet_ids?.includes(o.id));
   const types = data.power.plug_types || [];
+  const issue = !verified
+    ? "Connect this plug or switchable bank and wait for a live reading."
+    : !systems.length
+      ? "Choose the hosts connected to this plug in Simple view or Systems."
+      : systems.some((a: any) => a.control_plane || a.always_on)
+        ? "Move protected devices off this plug before enabling switching."
+        : systems.some((a: any) => a.domain_id !== o.domain_id)
+          ? "Assign the plug and its hosts to the same UPS."
+          : !o.commissioned
+            ? "Confirm you tested the wiring and switch first."
+            : "";
   return (
     <section className="card stack">
       <h2>Map outlet, bank or smart plug</h2>
       <Form
         submit={async () => {
-          if (
-            o.cut_enabled &&
-            (!verified ||
-              o.always_on ||
-              !o.commissioned ||
-              !systems.length ||
-              systems.some(
-                (a: any) =>
-                  a.control_plane || a.always_on || a.domain_id !== o.domain_id,
-              ))
-          )
-            throw Error(
-              "Requires a live, connected feed with on/off feedback, commissioning and mapped, unprotected loads in the same domain.",
-            );
+          if (o.cut_enabled && (issue || o.always_on))
+            throw Error(issue || "Disable always on first.");
           const out = await save("outlet", {
             ...o,
             reported_switchable: !!verified || !!o.reported_switchable,
@@ -915,9 +914,11 @@ function Outlet({
           </p>
         )}
         <p>
-          Loads · {systems.map((a: any) => a.name).join(", ") || "None"}. Map
-          every load on this feed (and every power supply of dual-PSU servers)
-          in <a href="#systems">Systems</a>.
+          Connected hosts ·{" "}
+          {systems.map((a: any) => a.name).join(", ") || "None"}.{" "}
+          {plug && <a href="#simple">Set up in Simple view → </a>} Map every
+          load on this feed (and every power supply of dual-PSU servers) in{" "}
+          <a href="#systems">Systems</a>.
         </p>
         <p className="notice warn">
           {verified
@@ -948,20 +949,40 @@ function Outlet({
             )}
           </div>
         )}
-        {f("always_on", "Always on · prohibit switching", "check")}
-        {f(
-          "commissioned",
-          plug
-            ? "I checked which loads are plugged in and that switching the plug works"
-            : "I verified the unloaded bank, every cable, and on/off feedback",
-          "check",
-          { disabled: !verified && !o.commissioned },
-        )}
-        {f(
-          "cut_enabled",
-          "Allow scheduled and outage cuts after the loads are off",
-          "check",
-          { disabled: !verified && !o.cut_enabled },
+        <label>
+          Switching mode
+          <select
+            value={o.always_on ? "always" : "managed"}
+            onChange={(e) =>
+              set({
+                ...o,
+                always_on: e.target.value === "always",
+                cut_enabled: false,
+              })
+            }
+          >
+            <option value="always">Always on · never switch</option>
+            <option value="managed">Allow switching after safety checks</option>
+          </select>
+        </label>
+        {!o.always_on && (
+          <>
+            {f(
+              "commissioned",
+              plug
+                ? "I checked which loads are plugged in and that switching the plug works"
+                : "I verified the unloaded bank, every cable, and on/off feedback",
+              "check",
+              { disabled: !verified && !o.commissioned },
+            )}
+            {f(
+              "cut_enabled",
+              "Allow scheduled and outage cuts after the loads are off",
+              "check",
+              { disabled: !!issue && !o.cut_enabled },
+            )}
+            {issue && <div className="notice warn">{issue}</div>}
+          </>
         )}
         <div className="row">
           <button className="primary">

@@ -33,6 +33,9 @@ func (f *Service) Observe(ctx context.Context, t adapters.Target) (model.Evidenc
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	s, err := f.lookup(ctx, t)
+	if errors.Is(err, adapters.ErrNotConfigured) {
+		return adapters.Ev(t, model.StateUnknown, false, err.Error()), err
+	}
 	if err != nil {
 		return adapters.Ev(t, model.StateUnreachable, false, err.Error()), err
 	}

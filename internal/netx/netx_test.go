@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -90,5 +91,16 @@ func TestPinnedTransport(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+	}
+}
+
+func TestAPIAvailability(t *testing.T) {
+	for _, err := range []error{errors.New("HTTP 401"), &PinMismatchError{}, context.DeadlineExceeded, &net.OpError{Op: "dial", Err: ErrBlockedAddress}} {
+		if APIAvailability(err) != model.StateUnknown {
+			t.Fatalf("%v counted as silence", err)
+		}
+	}
+	if APIAvailability(&net.OpError{Op: "dial", Err: syscall.EHOSTUNREACH}) != model.StateUnreachable {
+		t.Fatal("expected unreachable")
 	}
 }

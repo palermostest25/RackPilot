@@ -151,6 +151,7 @@ func run() error {
 	if _, e = v.Verify(ctx); e != nil {
 		return e
 	}
+	var directCert []byte
 	var ln net.Listener
 	if !*test {
 		ln, e = net.Listen("tcp", *listen)
@@ -163,10 +164,11 @@ func run() error {
 			if err != nil {
 				return err
 			}
+			directCert = certpair.Certificate[0]
 			ln = tls.NewListener(ln, &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{certpair}})
 		}
 	}
-	app, e := server.New(ctx, st, v, server.Options{Demo: *demo, Version: version, Origin: *origin, Artifacts: *art})
+	app, e := server.New(ctx, st, v, server.Options{Demo: *demo, Version: version, Origin: *origin, Artifacts: *art, DirectCert: directCert})
 	if e != nil {
 		return e
 	}

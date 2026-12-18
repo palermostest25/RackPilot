@@ -7,6 +7,20 @@ RackPilot separates two kinds of configuration:
 - **Install-time options**: data path, bind address/port and browser origin. These are installer or `compose.sh` flags (`install.sh reconfigure` changes them later).
 - **Everything else** (accounts, credentials, UPS, systems, schedules, notifications, tariffs, backups, policies): web UI only. You never edit YAML, JSON, `.conf` or database files.
 
+## Add a host
+
+After signing in as an owner or admin, choose **Simple → Add host**. Select a platform, name the host and choose its UPS group. Keep each physical host in the inventory once. Use **Get installer** for an existing computer.
+
+| Host | What to provide |
+|---|---|
+| Linux with systemd, Windows, macOS | Choose the processor and **Generate installer**. Copy the command into a terminal on that host (Administrator PowerShell on Windows). Paste the separate one-time code at the hidden prompt within ten minutes. No SSH password is needed. |
+| Proxmox VE | Enter the HTTPS address, API token ID and secret. Preview the cluster and import the inventory once. Review guests and shutdown roles in **Expert → Systems**. |
+| TrueNAS SCALE | Enter the HTTPS address and API key. Test the connection. The REST shutdown adapter requires a compatible 24 or 25 release. |
+
+For self-signed appliance APIs, compare the SHA-256 fingerprint from a trusted console before entering it. For an agent, match the host's printed fingerprint to its pending identity in RackPilot, then approve. These steps enable monitoring only. An approved online agent or a new compatible TrueNAS host offers **Check connection and allow graceful shutdown** while automation is disarmed. This makes the host eligible for automation. Select it separately in **Night routine**. Use **Expert → Systems** for additional methods such as iLO Redfish or Wake-on-LAN.
+
+**Simple** covers one smart plug and one routine. **Expert** has all menus described below. The switch remembers your preference in this browser. Direct links still open their requested page.
+
 ## 1. Owner account
 
 Read the one-time setup token from the data directory (`setup-token`). Open the UI over a trusted connection, enter the token, and choose a username and a 12–72 byte password. The token stops working once the account exists. Add more users later under **Settings → Users** with roles:
@@ -22,7 +36,7 @@ Dangerous changes (arming, outlets, credentials, settings, backups, users) ask f
 
 ## 2. Controller identity
 
-**Settings → Preferences → General**: display name, timezone (default `Australia/Perth`), currency (default AUD) and **Controller URL**, the private HTTPS address your phone and agents use. Enrollment commands and notification links are built from this URL, so set it before enrolling agents.
+**Settings → Preferences → General**: display name, timezone (default `Australia/Perth`), currency (default AUD) and **Controller URL**, the private HTTPS address your phone and agents use. Set this URL for notification links and reverse proxies. When it is blank, installers can use a direct HTTPS listener with an explicitly configured origin covered by its certificate. For a self-signed listener the installer carries the public certificate, verifies both downloads and stores the certificate with the agent identity. This does not change system trust. After replacing that certificate, revoke and re-enroll affected agents through a trusted connection.
 
 ## 3. Energy and tariff
 

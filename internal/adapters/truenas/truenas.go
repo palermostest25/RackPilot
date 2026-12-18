@@ -126,7 +126,7 @@ func Inhibitors(ctx context.Context, t adapters.Target) ([]string, error) {
 func (Adapter) Observe(ctx context.Context, t adapters.Target) (model.Evidence, error) {
 	var i info
 	if err := call(ctx, t, http.MethodGet, "/system/info", nil, &i); err != nil {
-		return adapters.Ev(t, model.StateUnreachable, false, err.Error()), err
+		return adapters.Ev(t, netx.APIAvailability(err), false, err.Error()), err
 	}
 	return adapters.Ev(t, model.StateOn, true, "TrueNAS "+i.Version+" up "+strconv.Itoa(int(i.Uptime))+"s"), nil
 }

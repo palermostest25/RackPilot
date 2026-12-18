@@ -82,7 +82,12 @@ func (e *Executor) preflight(ctx context.Context, j *Job, inv *Inventory, s *Ste
 		if !j.DryRun {
 			for _, id := range BuildGraph(inv).After[sys.ID] {
 				dep := inv.Systems[id]
-				if !freshOff(e.Obs.Observe(ctx, inv, dep), cfg) {
+				obs := e.Obs.Observe(ctx, inv, dep)
+				if !freshOff(obs, cfg) {
+					until := graceUntil(inv, j, s, loadStep(j, s, id))
+					if !until.IsZero() && !e.Now().Before(until) && obs.State == model.StateUnreachable {
+						continue
+					}
 					return fmt.Errorf("%s is not independently confirmed off", dep.Name)
 				}
 			}
@@ -129,8 +134,11 @@ func (e *Executor) claim(ctx context.Context, j *Job, s *Step) bool {
 		return false
 	}
 	for _, idx := range saved.Depends {
-		if inv != nil && idx >= 0 && idx < len(current.Steps) && graceDep(inv, &saved, &current.Steps[idx]) {
-			continue // re-checked against the grace period in issueOutlet
+		if inv != nil && idx >= 0 && idx < len(current.Steps) {
+			until := graceUntil(inv, current, &saved, &current.Steps[idx])
+			if !until.IsZero() && !e.Now().Before(until) {
+				continue
+			}
 		}
 		if idx < 0 || idx >= len(current.Steps) || !current.Steps[idx].Succeeded() || current.Steps[idx].State == StepSimulated {
 			return false
