@@ -49,7 +49,9 @@ Browsers: current Chromium, Firefox and Safari. Automated browser tests use Chro
 | NUT outlet (`outlet.N.load.off/on`) | `outlet.N.status` | Outlet cut only with trusted off evidence for every load, commissioned, and not feeding the control plane | Outlet on | Tested against fake NUT. Hardware verification required |
 | Synology, QNAP, other NAS and appliances | Probe | Manual | Manual | No vendor API integrated. Use an agent if the OS allows it, or a manual step |
 | SNMP PDUs and vendor HTTP PDUs | — | — | — | Unsupported: no verified PDU was available. Use a NUT-supported PDU driver (for example `snmp-ups`) and its outlet commands |
-| Generic smart plugs | — | — | — | Unsupported: not rated for server loads, and no documented local APIs were verified |
+| TP-Link Tapo P100/P105/P110/P110M/P115 | Local KLAP; TPAP fallback via `insomniacslk/tapo` | Tapo account email and password | relay on/off, power and energy (P110/P110M/P115) | Tested against an in-process KLAP fake. Check the plug's rating (10 A in AU) covers the strip's load. See [Smart plugs](SMART-PLUGS.md) |
+| Shelly Gen2+ plugs and relays | Local JSON-RPC, optional SHA-256 digest | Device password | switch per channel, power, energy | Tested against an in-process fake |
+| Other smart plugs | — | — | — | Not supported. Kasa, Tuya and cloud-only plugs have no supported local API here |
 
 ## UPS and NUT
 

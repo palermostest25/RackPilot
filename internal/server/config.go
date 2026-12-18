@@ -122,9 +122,35 @@ func (a *App) prepare(ctx context.Context, inv *engine.Inventory, x record, conf
 			s.Commissioned = false
 			s.ReportedSwitchable = false
 		}
+		// Plug identity is bound by the server (power/plug), never by the client.
+		old, hadOld := inv.Outlets[id]
+		if importing || !hadOld {
+			s.DeviceID, s.Model = "", ""
+		} else {
+			s.DeviceID, s.Model = old.DeviceID, old.Model
+			if old.Source != s.Source || old.Host != s.Host || old.Index != s.Index {
+				s.DeviceID, s.Model, s.Commissioned, s.CutEnabled = "", "", false, false
+			}
+		}
+		switch s.Source {
+		case "", "manual", "nut":
+			s.Host = ""
+		case "tapo", "shelly":
+			s.NUTSourceID, s.UPS = "", ""
+			if len(s.Host) > 253 || strings.ContainsAny(s.Host, " /@?#\\\r\n\x00") {
+				err = errors.New("invalid plug address")
+			}
+		default:
+			err = errors.New("unknown outlet type")
+		}
+		if s.UnverifiedGraceMin < 0 || s.UnverifiedGraceMin > 120 || s.StandbyMaxW < 0 || s.StandbyMaxW > 5000 {
+			err = errors.New("grace 0–120 minutes, standby limit 0–5000 W")
+		}
 		danger = s.CutEnabled
-		if danger && (!s.Commissioned || s.AlwaysOn || s.Source != "nut" || s.UPS == "" || s.Index == "") {
-			err = errors.New("only commissioned, mapped NUT outlets can switch")
+		nutOK := s.Source == "nut" && s.UPS != "" && s.Index != ""
+		plugOK := s.SmartPlug() && s.DeviceID != "" && s.Host != ""
+		if danger && (!s.Commissioned || s.AlwaysOn || !nutOK && !plugOK) {
+			err = errors.New("only commissioned NUT outlets or connected smart plugs can switch")
 		}
 		inv.Outlets[id] = s
 		v = s
@@ -237,8 +263,8 @@ func (a *App) edit(r *http.Request, p string) (any, error) {
 			}
 		}
 		return nil, a.st.Tx(ctx, func(tx *sql.Tx) error {
-			if x.Kind == "integration" {
-				if _, err := tx.ExecContext(ctx, "DELETE FROM secrets WHERE id=?", "integration:"+x.ID); err != nil {
+			if x.Kind == "integration" || x.Kind == "outlet" {
+				if _, err := tx.ExecContext(ctx, "DELETE FROM secrets WHERE id=?", x.Kind+":"+x.ID); err != nil {
 					return err
 				}
 			}

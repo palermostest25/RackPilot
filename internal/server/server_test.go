@@ -240,3 +240,44 @@ func TestConfigExportImportRoundTrip(t *testing.T) {
 	// Import only adds: a second apply is refused.
 	dst.call(t, "import", object{"config": exported, "apply": true}, 400)
 }
+
+func TestSmartPlugOutletValidation(t *testing.T) {
+	b := rig(t, true)
+	b.call(t, "session", nil, 200)
+	dom := b.call(t, "save", object{"kind": "domain", "value": object{"name": "Rack"}}, 200)
+	o := b.call(t, "save", object{"kind": "outlet", "value": object{"name": "Strip", "domain_id": dom["id"], "source": "tapo", "host": "192.0.2.50", "device_id": "FORGED", "unverified_grace_min": 10}}, 200)
+	if o["device_id"] != nil && o["device_id"] != "" {
+		t.Fatalf("client-supplied device ID accepted: %v", o["device_id"])
+	}
+	// Cut cannot be enabled before the plug is connected and bound.
+	o["commissioned"], o["cut_enabled"] = true, true
+	b.call(t, "save", object{"kind": "outlet", "value": o, "confirm": "ARM"}, 400)
+	b.call(t, "save", object{"kind": "outlet", "value": object{"name": "Bad", "domain_id": dom["id"], "source": "tapo", "host": "192.0.2.50/x"}}, 400)
+	b.call(t, "save", object{"kind": "outlet", "value": object{"name": "Bad", "domain_id": dom["id"], "source": "kasa"}}, 400)
+	b.call(t, "save", object{"kind": "outlet", "value": object{"name": "Bad", "domain_id": dom["id"], "source": "tapo", "unverified_grace_min": 500}}, 400)
+	// Demo connect binds a device ID server-side; then commissioning works.
+	sys := b.call(t, "save", object{"kind": "system", "value": object{"name": "NAS", "kind": "nas", "domain_id": dom["id"], "outlet_ids": []string{o["id"].(string)}}}, 200)
+	_ = sys
+	r := b.call(t, "power/plug", object{"plug": object{"id": o["id"], "source": "tapo", "host": "192.0.2.50", "username": "u@example.invalid", "password": "pw"}}, 200)
+	bound := r["outlet"].(map[string]any)
+	if bound["device_id"] == "" || bound["model"] != "P110M" {
+		t.Fatalf("not bound: %v", bound)
+	}
+	bound["commissioned"], bound["cut_enabled"] = true, true
+	b.call(t, "save", object{"kind": "outlet", "value": bound}, 400) // needs ARM
+	saved := b.call(t, "save", object{"kind": "outlet", "value": bound, "confirm": "ARM"}, 200)
+	if saved["device_id"] != bound["device_id"] {
+		t.Fatal("binding lost on save")
+	}
+	// Changing the address drops the binding and the cut permission.
+	bound["host"] = "192.0.2.51"
+	moved := b.call(t, "save", object{"kind": "outlet", "value": bound, "confirm": "ARM"}, 200)
+	if moved["device_id"] != nil && moved["device_id"] != "" || moved["cut_enabled"] == true || moved["commissioned"] == true {
+		t.Fatalf("binding or cut survived an address change: %v", moved)
+	}
+	b.call(t, "delete", object{"kind": "system", "id": sys["id"]}, 200)
+	b.call(t, "delete", object{"kind": "outlet", "id": o["id"]}, 200)
+	if b.a.vault.Has(t.Context(), "outlet:"+o["id"].(string)) {
+		t.Fatal("plug credentials not deleted with the outlet")
+	}
+}

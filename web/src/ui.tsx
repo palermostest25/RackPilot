@@ -28,6 +28,6 @@ export function Warnings({data}:{data:any}){return data.warnings.map((w:any,i:nu
 export async function save(kind:string,value:any,secret?:string){
  const armed=value.armed||value.outage_armed||value.cut_enabled
  if(armed&&prompt('This enables automatic power actions when the master switch is on. Type ARM to confirm.')!=='ARM')throw Error('Arming cancelled.')
- await api('save',{kind,value,secret,confirm:armed?'ARM':undefined});notify('Saved '+value.name)
+ const saved=await api('save',{kind,value,secret,confirm:armed?'ARM':undefined});notify('Saved '+value.name);return saved
 }
 export function Remove({kind,value,done}:{kind:string,value:any,done:()=>void}){return value.id?<Action className="danger" question={'Delete '+value.name+'? Check dependent schedules and systems first.'} run={async()=>{await api('delete',{kind,id:value.id});done()}}>Delete</Action>:null}

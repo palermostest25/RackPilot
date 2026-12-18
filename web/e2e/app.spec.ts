@@ -93,3 +93,22 @@ test("startup guidance renders validated Wake-on-LAN commands", async ({ page })
   await expect(row.locator("pre", { hasText: "post-up /usr/sbin/ethtool -s eno1 wol g" })).toBeVisible();
   await expect(row.getByText(/AC-loss restore runs only when AC power/)).toBeVisible();
 });
+
+test("a Tapo smart plug can be connected as an outlet", async ({ page }) => {
+  const errors = watch(page);
+  await page.goto("/#ups");
+  await page.getByRole("button", { name: "Add outlet" }).click();
+  const form = page.locator("section", { hasText: "Map outlet, bank or smart plug" });
+  await form.getByLabel("Outlet name").fill("Night strip");
+  const domain = form.getByLabel("Power domain");
+  await domain.selectOption({ index: 1 });
+  await form.getByLabel("Physical feed").selectOption("plug:tapo");
+  await form.getByLabel("Plug IP address").fill("192.0.2.50");
+  await form.getByLabel("Tapo account email").fill("owner@example.invalid");
+  await form.getByLabel("Tapo account password").fill("demo-password");
+  await expect(form.getByLabel(/Cut this many minutes/)).toHaveValue("10");
+  await form.getByRole("button", { name: "Save and connect" }).click();
+  await expect(page.getByText(/Connected P110M/)).toBeVisible();
+  await expect(page.locator("div.between", { hasText: "Night strip" }).getByText(/P110M · on/).first()).toBeVisible();
+  expect(errors).toEqual([]);
+});

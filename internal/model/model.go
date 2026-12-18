@@ -359,6 +359,10 @@ type OutagePolicy struct {
 	RecoveryList         []string `json:"recovery_list"`
 	SuppressSchedules    bool     `json:"suppress_schedules"`
 	ExpectedShutdownSec  int      `json:"expected_shutdown_sec"` // measured worst case + margin
+	// OutletCut cuts this domain's commissioned, cut-enabled outlets once
+	// the outage shutdown has finished, and switches them back on first
+	// during recovery so loads set to "power on after AC loss" boot.
+	OutletCut bool `json:"outlet_cut"`
 }
 
 // DefaultOutagePolicy returns editable starting values.
@@ -424,16 +428,36 @@ type Outlet struct {
 	ID                 string `json:"id"`
 	Name               string `json:"name"`
 	DomainID           string `json:"domain_id"`
-	Source             string `json:"source"` // nut | manual
+	Source             string `json:"source"` // nut | manual | tapo | shelly
 	NUTSourceID        string `json:"nut_source_id,omitempty"`
 	UPS                string `json:"ups,omitempty"`
-	Index              string `json:"index,omitempty"` // NUT outlet.N
+	Index              string `json:"index,omitempty"` // NUT outlet.N, or the Shelly switch channel
 	ReportedSwitchable bool   `json:"reported_switchable"`
 	Commissioned       bool   `json:"commissioned"`
 	CutEnabled         bool   `json:"cut_enabled"` // off by default, separate from OS shutdown permission
 	AlwaysOn           bool   `json:"always_on"`
 	Notes              string `json:"notes"`
+	// Smart plugs. Host is the plug's LAN address. DeviceID and Model are
+	// set by the server when the plug is connected and bind the outlet to
+	// that physical device: a different plug at the same address is refused.
+	Host     string `json:"host,omitempty"`
+	DeviceID string `json:"device_id,omitempty"`
+	Model    string `json:"model,omitempty"`
+	// UnverifiedGraceMin lets the owner cut this outlet after a load that
+	// has no independent off evidence (no BMC or hypervisor) acknowledged
+	// its shutdown and then stopped answering for this many minutes.
+	// 0 keeps the strict rule: trusted off evidence for every load.
+	UnverifiedGraceMin int `json:"unverified_grace_min"`
+	// StandbyMaxW, when set on a metering plug, also requires the plug to
+	// draw no more than this many watts before it is cut.
+	StandbyMaxW float64 `json:"standby_max_w"`
 }
+
+// SmartPlug reports whether the outlet is a network smart plug.
+func (o Outlet) SmartPlug() bool { return o.Source == "tapo" || o.Source == "shelly" }
+
+// SecretID is the vault entry holding a smart plug's credentials.
+func (o Outlet) SecretID() string { return "outlet:" + o.ID }
 
 // TLSConfig pins or trusts a server certificate. Disabling verification is
 // not offered.

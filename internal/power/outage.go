@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"sort"
 	"time"
 
 	"github.com/palermostest25/RackPilot/internal/engine"
@@ -313,6 +314,8 @@ func (s *Service) issue(ctx context.Context, d model.Domain, j *journal, e engin
 	}
 	spec.Meta.Snapshot = j.Snapshot
 	switch e.Kind {
+	case engine.EffStartShutdown:
+		spec.Meta.OutletCut = d.Policy.OutletCut
 	case engine.EffShed:
 		spec.PlanOpts.ShedBelowPriority = d.Policy.ShedPriorityBelow
 	case engine.EffStartRecovery:
@@ -321,6 +324,9 @@ func (s *Service) issue(ctx context.Context, d model.Domain, j *journal, e engin
 		spec.Meta.StaggerSec = d.Policy.StaggerSec
 		spec.Meta.ParentJobID = j.JobID
 		spec.Targets = engine.RestoreSet(inv, ids, j.Snapshot, d.Policy.RecoveryMode, d.Policy.RecoveryList)
+		if d.Policy.OutletCut && d.Policy.RecoveryMode != "remain_off" {
+			spec.Outlets = recoveryOutlets(inv, d.ID)
+		}
 		for _, id := range spec.Targets {
 			if inv.Systems[id].DomainID != d.ID {
 				return nil, errors.New("recovery requires a system outside this power domain")
@@ -328,4 +334,17 @@ func (s *Service) issue(ctx context.Context, d model.Domain, j *journal, e engin
 		}
 	}
 	return s.ex.Create(ctx, spec)
+}
+
+// recoveryOutlets lists the domain outlets an outage shutdown may have cut.
+// Switching on an outlet that is already on sends nothing.
+func recoveryOutlets(inv *engine.Inventory, domainID string) []string {
+	var out []string
+	for id, o := range inv.Outlets {
+		if o.DomainID == domainID && o.Commissioned && o.CutEnabled && !o.AlwaysOn && len(inv.LoadsOn(id)) > 0 {
+			out = append(out, id)
+		}
+	}
+	sort.Strings(out)
+	return out
 }

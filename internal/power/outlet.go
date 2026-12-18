@@ -46,6 +46,9 @@ func (s *Service) read(ctx context.Context, id, name string) (model.NUTSource, n
 	return n, readings[0], nil
 }
 func (s *Service) State(ctx context.Context, o model.Outlet) (string, error) {
+	if o.SmartPlug() {
+		return s.plugState(ctx, o)
+	}
 	if o.Source != "nut" {
 		return "unknown", errors.New("outlet has no NUT status")
 	}
@@ -62,19 +65,22 @@ func (s *Service) switchBank(ctx context.Context, o model.Outlet, want string) e
 	s.commands.Lock()
 	defer s.commands.Unlock()
 	saved, e := store.Get[model.Outlet](ctx, s.st, store.KindOutlet, o.ID)
-	if e != nil || saved != o || o.Source != "nut" || !o.Commissioned || !o.CutEnabled || o.AlwaysOn || !s.ex.Armed() {
+	if e != nil || saved != o || (o.Source != "nut" && !o.SmartPlug()) || !o.Commissioned || !o.CutEnabled || o.AlwaysOn || !s.ex.Armed() {
 		return errors.New("outlet is protected, changed or not armed")
 	}
 	d, e := store.Get[model.Domain](ctx, s.st, store.KindDomain, o.DomainID)
-	if e != nil || d.AlwaysOn || !slices.Contains(d.UPS, model.UPSRef{SourceID: o.NUTSourceID, UPS: o.UPS}) {
+	if e != nil || d.AlwaysOn || (!o.SmartPlug() && !slices.Contains(d.UPS, model.UPSRef{SourceID: o.NUTSourceID, UPS: o.UPS})) {
 		return errors.New("outlet requires a matching controllable domain")
+	}
+	if o.SmartPlug() && o.DeviceID == "" {
+		return errors.New("connect the smart plug first")
 	}
 	all, e := store.List[model.Outlet](ctx, s.st, store.KindOutlet)
 	if e != nil {
 		return e
 	}
 	for _, a := range all {
-		if a.ID != o.ID && a.NUTSourceID == o.NUTSourceID && a.UPS == o.UPS && a.Index == o.Index {
+		if !o.SmartPlug() && a.ID != o.ID && a.NUTSourceID == o.NUTSourceID && a.UPS == o.UPS && a.Index == o.Index {
 			return errors.New("duplicate bank mapping")
 		}
 	}
@@ -93,6 +99,9 @@ func (s *Service) switchBank(ctx context.Context, o model.Outlet, want string) e
 	}
 	if count == 0 {
 		return errors.New("map every load before enabling the outlet")
+	}
+	if o.SmartPlug() {
+		return s.switchPlug(ctx, o, d, want)
 	}
 	n, r, e := s.read(ctx, o.NUTSourceID, o.UPS)
 	if e != nil {

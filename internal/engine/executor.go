@@ -27,6 +27,12 @@ type OutletController interface {
 	State(ctx context.Context, o model.Outlet) (string, error) // on | off | unknown
 }
 
+// OutletMeter is implemented by controllers that can read an outlet's
+// present draw (metering smart plugs).
+type OutletMeter interface {
+	PowerW(ctx context.Context, o model.Outlet) (float64, error)
+}
+
 // Config tunes the executor.
 type Config struct {
 	PollInterval        time.Duration
@@ -436,6 +442,9 @@ func (e *Executor) tick(ctx context.Context, j *Job, inv *Inventory, cfg Config,
 				if ds == nil {
 					ready, blockedBy = false, "missing dependency"
 					continue
+				}
+				if graceDep(inv, s, ds) {
+					continue // the outlet step checks the grace period itself
 				}
 				if !ds.Succeeded() || (ds.State == StepSimulated && !j.DryRun) {
 					ready = false
@@ -901,24 +910,68 @@ func (e *Executor) issueOutlet(ctx context.Context, j *Job, inv *Inventory, s *S
 			return
 		}
 		var evidence []Observation
+		var silent []string
 		for _, l := range loads {
 			ls := inv.Systems[l]
 			if ls.ControlPlane || ls.AlwaysOn || inv.Domains[ls.DomainID].AlwaysOn || ls.Paused(e.Now()) || !dependsOn(j, s, l) {
 				block("feeds control-plane/always-on system " + ls.Name)
 				return
 			}
+			if j.DryRun {
+				continue // the simulation shows the cut; evidence is checked in a live run
+			}
 			obs := e.Obs.Observe(ctx, inv, ls)
-			evidence = append(evidence, obs)
-			if !freshOff(obs, cfg) {
+			if freshOff(obs, cfg) {
+				evidence = append(evidence, obs)
+				continue
+			}
+			// Owner-set grace: a load that acknowledged its shutdown and then
+			// stopped answering counts as off once the grace period passes.
+			dep := loadStep(j, s, l)
+			if o.UnverifiedGraceMin <= 0 || dep == nil || dep.State != StepDoneUnverified {
 				block(fmt.Sprintf("load %s is not confirmed off by independent evidence (observed %s, trusted=%v); not cutting", ls.Name, obs.State, obs.Trusted))
 				return
 			}
+			if obs.State == model.StateOn || obs.State == model.StateReady || obs.State == model.StateBooting {
+				block(fmt.Sprintf("load %s is answering again (observed %s); not cutting", ls.Name, obs.State))
+				return
+			}
+			grace := time.Duration(o.UnverifiedGraceMin) * time.Minute
+			if wait := dep.UpdatedAt.Add(grace).Sub(e.Now()); wait > 0 {
+				if s.LastError == "" {
+					e.emitStep(ctx, j, s, model.SevInfo, "step.waiting", fmt.Sprintf("outlet %s: %s stopped answering after shutdown; cutting in %s", o.Name, ls.Name, wait.Round(time.Second)))
+				}
+				s.Deadline = e.Now().Add(min(wait, 15*time.Second)).UTC()
+				s.LastError = fmt.Sprintf("waiting %d min after %s stopped answering", o.UnverifiedGraceMin, ls.Name)
+				_ = SaveStep(ctx, e.St, *s)
+				return
+			}
+			silent = append(silent, ls.Name)
 		}
 		for _, obs := range evidence {
 			if !freshOff(obs, cfg) {
 				block("off evidence expired while checking shared loads")
 				return
 			}
+		}
+		if o.StandbyMaxW > 0 && !j.DryRun {
+			m, ok := e.Outlets.(OutletMeter)
+			if !ok {
+				block("standby power limit set but the outlet cannot be metered")
+				return
+			}
+			w, err := m.PowerW(ctx, o)
+			if err != nil {
+				block("could not read the outlet's power draw: " + err.Error())
+				return
+			}
+			if w > o.StandbyMaxW {
+				block(fmt.Sprintf("outlet still draws %.1f W (limit %.1f W): a load is still running; not cutting", w, o.StandbyMaxW))
+				return
+			}
+		}
+		if len(silent) > 0 {
+			e.emitStep(ctx, j, s, model.SevNotice, "step.grace", fmt.Sprintf("outlet %s: %s silent for %d min after acknowledged shutdown (owner grace rule)", o.Name, strings.Join(silent, ", "), o.UnverifiedGraceMin))
 		}
 	}
 	if j.DryRun {
@@ -967,6 +1020,28 @@ func (e *Executor) issueOutlet(ctx context.Context, j *Job, inv *Inventory, s *S
 	s.State, s.LastError = StepDone, ""
 	_ = SaveStep(ctx, e.St, *s)
 	e.emitStep(ctx, j, s, model.SevNotice, "step.done", fmt.Sprintf("outlet %s switched %s", o.Name, want))
+}
+
+// graceDep reports whether an outlet-off step may start although a load
+// step finished unverified, because the outlet has an owner grace period.
+func graceDep(inv *Inventory, s, dep *Step) bool {
+	if s.Action != ActOutletOff || dep.Action != ActShutdown || dep.State != StepDoneUnverified {
+		return false
+	}
+	o, ok := inv.Outlets[s.SystemID]
+	return ok && o.UnverifiedGraceMin > 0
+}
+
+// loadStep returns the shutdown step for a load that s depends on.
+func loadStep(j *Job, s *Step, systemID string) *Step {
+	for _, d := range s.Depends {
+		for i := range j.Steps {
+			if j.Steps[i].Idx == d && j.Steps[i].SystemID == systemID && j.Steps[i].Action == ActShutdown {
+				return &j.Steps[i]
+			}
+		}
+	}
+	return nil
 }
 
 func (e *Executor) finishIfDone(ctx context.Context, id string) bool {

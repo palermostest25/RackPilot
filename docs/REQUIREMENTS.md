@@ -79,7 +79,10 @@ No feature listed here has been exercised against the owner's real hardware.
 | IPMI LANPlus: status/on/soft, password via env, no off/cycle | `internal/adapters/ipmi` | `ipmi_test.go` | tested (fake ipmitool); **hw** |
 | PiKVM ATX: capability detection, short press opt-in, never long press | `internal/adapters/pikvm` | `pikvm_test.go` | tested (fake); **hw** |
 | Switched outlets via NUT, trusted evidence for every load, self-cut refusal | `internal/power/outlet.go`, `engine/executor.go` | `TestOutletRequiresTrustedEvidence`, `TestOutletCutWithBMCEvidenceAndSelfCutRefused`, `TestValidateWarnsSelfCutAndDualFeed` | tested; **hw** |
-| Vendor HTTP/SNMPv3 PDU adapters, smart plugs | — | — | unsupported: no verified device. Use NUT PDU drivers |
+| Smart plugs: TP-Link Tapo (KLAP, TPAP fallback) and Shelly Gen2+, bound to the device ID, credentials in the vault | `internal/adapters/tapo`, `internal/adapters/shelly`, `internal/power/plugs.go` | `TestKLAPInfoSwitchEnergy`, `TestShellyDigestInfoSwitch`, `TestTapoPlugConnectBindSwitch`, `TestPlugIdentityMismatchRefused`, `TestSmartPlugOutletValidation` | tested against fakes; **hw** |
+| Owner grace cut: cut an outlet N minutes after a load without BMC/hypervisor evidence acknowledged shutdown and went silent; optional metered standby limit | `engine/executor.go` | `TestGraceCutsAfterLoadsGoSilent`, `TestGraceZeroKeepsStrictRule`, `TestGraceRefusesWhileLoadAnswersOrDrawsPower` | tested |
+| Outage outlet cut and restore on recovery (AC-return boot) | `internal/power/outage.go` | `TestOutagePolicyCutsAndRestoresOutlets` | tested |
+| Vendor HTTP/SNMPv3 PDU adapters | — | — | unsupported: no verified device. Use NUT PDU drivers |
 | BIOS guidance (AC-loss restore, WoL, ErP, stagger) | `web/src/Guidance.tsx` | Playwright | tested |
 
 ## UPS and NUT (§10)

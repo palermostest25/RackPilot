@@ -219,6 +219,10 @@ func BuildShutdownPlan(inv *Inventory, targets []string, opt PlanOptions) (*Plan
 			}
 			sort.Ints(deps)
 			step := PlanStep{Idx: len(p.Steps), Stage: len(stages), SystemID: oid, Name: "Outlet " + o.Name, Action: ActOutletOff, Depends: deps, TimeoutSec: 60, MaxAttempts: 1, Note: "requires fresh trusted off evidence for every load"}
+			if o.UnverifiedGraceMin > 0 {
+				step.Note = fmt.Sprintf("cuts when every load is confirmed off, or %d min after a load without independent evidence stops answering", o.UnverifiedGraceMin)
+				step.TimeoutSec = 60 + 60*o.UnverifiedGraceMin
+			}
 			for _, d := range deps {
 				if p.Steps[d].Blocked != "" {
 					step.Blocked = "load step blocked: " + p.Steps[d].Name

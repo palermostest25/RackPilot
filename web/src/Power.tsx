@@ -220,7 +220,9 @@ function Live({ r, data, refresh }: { r: any } & Props) {
       <small>
         {[
           r.manufacturer,
-          [r.driver || "Driver unavailable", r.driver_version].filter(Boolean).join(" "),
+          [r.driver || "Driver unavailable", r.driver_version]
+            .filter(Boolean)
+            .join(" "),
           "Firmware " + (r.firmware || "—"),
           "Updated " + when(r.last_good),
           "Missing values shown as —",
@@ -634,6 +636,11 @@ function Domain({
           />
         )}
         {p(
+          "outlet_cut",
+          "After the outage shutdown, cut this domain's cut-enabled outlets and switch them back on first when mains returns",
+          "check",
+        )}
+        {p(
           "suppress_schedules",
           "Suppress schedules during outages and stale data",
           "check",
@@ -715,8 +722,14 @@ function Outlet({
   done: () => void;
   data: any;
 }) {
-  const [o, set] = useState(value);
+  const [o, set] = useState({
+    unverified_grace_min: 0,
+    standby_max_w: 0,
+    ...value,
+  });
+  const [cred, setCred] = useState({ username: "", password: "" });
   const f = fields(o, set);
+  const plug = o.source === "tapo" || o.source === "shelly";
   const banks = data.power.ups.flatMap((r: any) =>
     (r.outlets || []).map((b: any) => ({
       ...b,
@@ -734,18 +747,32 @@ function Outlet({
       live: r.connected && !r.stale,
     })),
   );
-  const selected = o.nut_source_id + "/" + o.ups + "/" + o.index,
+  const selected = plug
+      ? "plug:" + o.source
+      : o.source === "nut"
+        ? o.nut_source_id + "/" + o.ups + "/" + o.index
+        : "",
     b = banks.find((x: any) => x.id === selected);
-  const verified =
-    b?.live &&
-    b.switchable &&
-    b.has_on_cmd &&
-    b.has_off_cmd &&
-    ["on", "off"].includes(b.status?.toLowerCase());
+  const reading = data.power.plugs?.[o.id];
+  const saved = data.outlets.find((x: any) => x.id === o.id);
+  const bound =
+    plug &&
+    !!saved?.device_id &&
+    saved.source === o.source &&
+    saved.host === o.host &&
+    (saved.index || "") === (o.index || "");
+  const verified = plug
+    ? bound && !!reading && !reading.error
+    : b?.live &&
+      b.switchable &&
+      b.has_on_cmd &&
+      b.has_off_cmd &&
+      ["on", "off"].includes(b.status?.toLowerCase());
   const systems = data.systems.filter((a: any) => a.outlet_ids?.includes(o.id));
+  const types = data.power.plug_types || [];
   return (
     <section className="card stack">
-      <h2>Map outlet or bank</h2>
+      <h2>Map outlet, bank or smart plug</h2>
       <Form
         submit={async () => {
           if (
@@ -760,9 +787,30 @@ function Outlet({
               ))
           )
             throw Error(
-              "Requires live switching and state feedback, commissioning and mapped, unprotected loads in the same domain.",
+              "Requires a live, connected feed with on/off feedback, commissioning and mapped, unprotected loads in the same domain.",
             );
-          await save("outlet", { ...o, reported_switchable: !!verified });
+          const out = await save("outlet", {
+            ...o,
+            reported_switchable: !!verified || !!o.reported_switchable,
+          });
+          if (plug && (cred.password || cred.username || !bound)) {
+            const r = await api("power/plug", {
+              plug: {
+                id: out?.id || o.id,
+                source: o.source,
+                host: o.host,
+                index: o.index || "",
+                username: cred.username,
+                password: cred.password,
+              },
+            });
+            notify(
+              "Connected " +
+                (r.reading?.model || "plug") +
+                " · " +
+                (r.reading?.on ? "on" : "off"),
+            );
+          }
           done();
         }}
       >
@@ -776,16 +824,31 @@ function Outlet({
             <select
               value={selected}
               onChange={(e) => {
-                const [nut_source_id, ups, index] = e.target.value.split("/");
-                set({
-                  ...o,
-                  nut_source_id,
-                  ups,
-                  index,
-                  source: index ? "nut" : "manual",
-                  commissioned: false,
-                  cut_enabled: false,
-                });
+                const v = e.target.value;
+                if (v.startsWith("plug:"))
+                  set({
+                    ...o,
+                    source: v.slice(5),
+                    nut_source_id: "",
+                    ups: "",
+                    index: v === "plug:shelly" ? "0" : "",
+                    commissioned: false,
+                    cut_enabled: false,
+                    unverified_grace_min: o.unverified_grace_min || 10,
+                  });
+                else {
+                  const [nut_source_id, ups, index] = v.split("/");
+                  set({
+                    ...o,
+                    nut_source_id,
+                    ups,
+                    index,
+                    host: "",
+                    source: index ? "nut" : "manual",
+                    commissioned: false,
+                    cut_enabled: false,
+                  });
+                }
               }}
             >
               <option value="">Manual · monitor only</option>
@@ -794,41 +857,116 @@ function Outlet({
                   {a.name}
                 </option>
               ))}
+              {types.map((t: any) => (
+                <option value={"plug:" + t.source} key={t.source}>
+                  Smart plug · {t.label}
+                </option>
+              ))}
             </select>
           </label>
+          {plug &&
+            f("host", "Plug IP address", "text", {
+              required: true,
+              placeholder: "192.0.2.50",
+            })}
+          {o.source === "shelly" &&
+            f("index", "Switch channel", "number", { min: 0, max: 15 })}
+          {o.source === "tapo" && (
+            <label>
+              Tapo account email
+              <input
+                type="email"
+                autoComplete="off"
+                value={cred.username}
+                placeholder={bound ? "Saved · leave blank to keep" : ""}
+                onChange={(e) => setCred({ ...cred, username: e.target.value })}
+              />
+            </label>
+          )}
+          {plug && (
+            <label>
+              {o.source === "tapo"
+                ? "Tapo account password"
+                : "Device password (if set)"}
+              <input
+                type="password"
+                autoComplete="new-password"
+                value={cred.password}
+                placeholder={bound ? "Saved · leave blank to keep" : ""}
+                onChange={(e) => setCred({ ...cred, password: e.target.value })}
+              />
+            </label>
+          )}
           {f("notes", "Wiring and AC return notes")}
         </div>
+        {plug && (
+          <p className={"notice " + (verified ? "good" : "warn")}>
+            {bound
+              ? `Bound to ${saved.model || "plug"} ${String(saved.device_id).slice(0, 8)}… · ` +
+                (reading
+                  ? reading.error
+                    ? "unreachable: " + reading.error
+                    : (reading.on ? "on" : "off") +
+                      (reading.metered
+                        ? ` · ${reading.power_w.toFixed(1)} W · today ${(reading.today_wh / 1000).toFixed(2)} kWh`
+                        : "")
+                  : "waiting for first reading")
+              : "Save to connect. RackPilot reads the plug, binds this outlet to its device ID and refuses a different plug at the same address."}
+          </p>
+        )}
         <p>
           Loads · {systems.map((a: any) => a.name).join(", ") || "None"}. Map
-          every shared load and redundant feed in <a href="#systems">Systems</a>
-          .
+          every load on this feed (and every power supply of dual-PSU servers)
+          in <a href="#systems">Systems</a>.
         </p>
         <p className="notice warn">
           {verified
-            ? "Candidate commands · outlet." +
-              o.index +
-              ".load.off / outlet." +
-              o.index +
-              ".load.on. Immediate loss of power for every load. Automatic return is hardware dependent."
-            : "No fresh independently switchable bank with status feedback. Monitor only."}{" "}
-          Never include the controller, management network or NUT host. Verify
-          the bank unloaded in an isolated maintenance window before commission.
+            ? plug
+              ? "Cutting switches off every load on this plug at once. Set servers' BIOS to power on after AC loss so restoring the plug boots them."
+              : "Candidate commands · outlet." +
+                o.index +
+                ".load.off / outlet." +
+                o.index +
+                ".load.on. Immediate loss of power for every load. Automatic return is hardware dependent."
+            : "No live switchable feed with status feedback yet. Monitor only."}{" "}
+          Never put the controller, the network switch, the NUT host or the UPS
+          itself on a switched feed.
         </p>
+        {plug && (
+          <div className="fields">
+            {f(
+              "unverified_grace_min",
+              "Cut this many minutes after a load without BMC/hypervisor evidence stops answering (0 = never)",
+              "number",
+              { min: 0, max: 120 },
+            )}
+            {f(
+              "standby_max_w",
+              "Also require the plug to draw at most this many watts (0 = off)",
+              "number",
+              { min: 0, max: 5000, step: 0.5 },
+            )}
+          </div>
+        )}
         {f("always_on", "Always on · prohibit switching", "check")}
         {f(
           "commissioned",
-          "I verified the unloaded bank, every cable, and on/off feedback",
+          plug
+            ? "I checked which loads are plugged in and that switching the plug works"
+            : "I verified the unloaded bank, every cable, and on/off feedback",
           "check",
           { disabled: !verified && !o.commissioned },
         )}
         {f(
           "cut_enabled",
-          "Allow scheduled cuts after independent off verification",
+          "Allow scheduled and outage cuts after the loads are off",
           "check",
           { disabled: !verified && !o.cut_enabled },
         )}
         <div className="row">
-          <button className="primary">Save outlet</button>
+          <button className="primary">
+            {plug && !bound ? "Save and connect" : "Save outlet"}
+          </button>
           <button type="button" onClick={done}>
             Cancel
           </button>
@@ -1121,7 +1259,25 @@ export default function Power({ data, refresh }: Props) {
           <div key={o.id} className="between">
             <div>
               <strong>{o.name}</strong> ·{" "}
-              {o.source === "nut" ? o.ups + " / " + o.index : "Manual"} ·{" "}
+              {o.source === "nut"
+                ? o.ups + " / " + o.index
+                : o.source === "tapo" || o.source === "shelly"
+                  ? (o.model || o.source) +
+                    " · " +
+                    (data.power.plugs?.[o.id]
+                      ? data.power.plugs[o.id].error
+                        ? "unreachable"
+                        : (data.power.plugs[o.id].on ? "on" : "off") +
+                          (data.power.plugs[o.id].metered
+                            ? " · " +
+                              data.power.plugs[o.id].power_w.toFixed(0) +
+                              " W"
+                            : "")
+                      : o.device_id
+                        ? "waiting"
+                        : "not connected")
+                  : "Manual"}{" "}
+              ·{" "}
               {o.always_on
                 ? "Always on"
                 : o.cut_enabled

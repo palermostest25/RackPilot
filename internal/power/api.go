@@ -29,10 +29,11 @@ type request struct {
 	Confirm  string             `json:"confirm"`
 	Policy   model.OutagePolicy `json:"policy"`
 	Managed  ManagedRequest     `json:"managed"`
+	Plug     PlugRequest        `json:"plug"`
 }
 
 func (s *Service) Register(mux *http.ServeMux) {
-	for _, action := range []string{"discover", "source", "command", "simulate", "managed", "history"} {
+	for _, action := range []string{"discover", "source", "command", "simulate", "managed", "history", "plug"} {
 		method := "POST"
 		if action == "history" {
 			method = "GET"
@@ -71,6 +72,8 @@ func (s *Service) Register(mux *http.ServeMux) {
 					value, err = simulate(req.Policy)
 				case "managed":
 					value, err = s.managed(ctx, req.Managed)
+				case "plug":
+					value, err = s.connectPlug(ctx, req.Plug)
 				}
 			}
 			if err != nil {

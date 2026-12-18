@@ -129,6 +129,9 @@ func (e *Executor) claim(ctx context.Context, j *Job, s *Step) bool {
 		return false
 	}
 	for _, idx := range saved.Depends {
+		if inv != nil && idx >= 0 && idx < len(current.Steps) && graceDep(inv, &saved, &current.Steps[idx]) {
+			continue // re-checked against the grace period in issueOutlet
+		}
 		if idx < 0 || idx >= len(current.Steps) || !current.Steps[idx].Succeeded() || current.Steps[idx].State == StepSimulated {
 			return false
 		}

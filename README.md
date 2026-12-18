@@ -11,6 +11,7 @@ RackPilot is a self-hosted controller for graceful rack power management. It rea
 - **UPS & NUT**: live status, history and capability lists from one or more `upsd` servers (RFC 9271, optional STARTTLS with certificate pinning). Destructive instant commands are classified and need explicit confirmation. An optional root helper manages a dedicated local NUT install through the web UI.
 - **Outage policy**: a durable per-domain state machine (debounce, grace, charge/runtime thresholds, LB/FSD expedite, stale-telemetry handling, staged recovery). It coexists with NUT's own `upsmon` emergency shutdown and never replaces it.
 - **Orchestration**: dependency DAG, graceful-only shutdown and startup plans, verification against independent evidence, and durable jobs that survive restarts without replaying ambiguous commands. Failed guests block their host and any shared outlet.
+- **Smart plugs**: TP-Link Tapo (P100/P110/P110M/P115) and Shelly Gen2+ plugs as switched feeds. Cut the strip after a nightly or outage shutdown, and switch it back on so servers boot on AC return. See [Smart plugs](docs/SMART-PLUGS.md).
 - **Integrations**: Proxmox VE API (guests, nodes, tasks, HA/quorum checks), Linux/Windows/macOS agents enrolled with one-time tokens, Redfish, IPMI (`ipmitool`, LANPlus), PiKVM ATX, Wake-on-LAN, TrueNAS SCALE, Kemp LoadMaster (guided manual step) and TCP/HTTPS readiness probes.
 - **Schedules**: paired shutdown/startup times in local time with exceptions, skip/delay, missed-event handling and a 24-hour timeline.
 - **Notifications**: ntfy (with action buttons), webhooks and SMTP, with single-use phone action links.
@@ -75,7 +76,7 @@ See [Compatibility](docs/COMPATIBILITY.md) for the verification status of each i
 
 ## Documentation
 
-[Onboarding](docs/ONBOARDING.md) · [Commissioning](docs/COMMISSIONING.md) · [NUT](docs/NUT.md) · [Proxmox](docs/PROXMOX.md) · [Power recovery](docs/POWER-RECOVERY.md) · [Security](docs/SECURITY.md) · [Backups](docs/BACKUPS.md) · [Compatibility](docs/COMPATIBILITY.md) · [Testing](docs/TESTING.md) · [Requirements](docs/REQUIREMENTS.md) · [Research](docs/RESEARCH.md) · [Contributing (AGENTS.md)](AGENTS.md) · [Commissioning](docs/COMMISSIONING.md) · [Compatibility](docs/COMPATIBILITY.md) · [Research & reuse](docs/RESEARCH.md) · [Requirements map](docs/REQUIREMENTS.md)
+[Onboarding](docs/ONBOARDING.md) · [Commissioning](docs/COMMISSIONING.md) · [NUT](docs/NUT.md) · [Proxmox](docs/PROXMOX.md) · [Power recovery](docs/POWER-RECOVERY.md) · [Smart plugs](docs/SMART-PLUGS.md) · [Security](docs/SECURITY.md) · [Backups](docs/BACKUPS.md) · [Compatibility](docs/COMPATIBILITY.md) · [Testing](docs/TESTING.md) · [Requirements](docs/REQUIREMENTS.md) · [Research](docs/RESEARCH.md) · [Contributing (AGENTS.md)](AGENTS.md) · [Commissioning](docs/COMMISSIONING.md) · [Compatibility](docs/COMPATIBILITY.md) · [Research & reuse](docs/RESEARCH.md) · [Requirements map](docs/REQUIREMENTS.md)
 
 ## License
 

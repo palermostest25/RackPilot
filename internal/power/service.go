@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/palermostest25/RackPilot/internal/engine"
@@ -44,10 +45,11 @@ type Service struct {
 	journals  map[string]journal
 	lastError time.Time
 	started   time.Time
+	plugs     plugs
 }
 
 func New(st *store.Store, v *secrets.Vault, b *events.Bus, s *settings.Service, ex *engine.Executor, demo bool) *Service {
-	return &Service{st: st, vault: v, bus: b, cfg: s, ex: ex, demo: demo, readings: map[string]nut.Snapshot{}, states: map[string]engine.DomainState{}, blocked: map[string]bool{}, simulated: map[string]string{}, history: history{}, journals: map[string]journal{}, started: time.Now()}
+	return &Service{st: st, vault: v, bus: b, cfg: s, ex: ex, demo: demo, readings: map[string]nut.Snapshot{}, states: map[string]engine.DomainState{}, blocked: map[string]bool{}, simulated: map[string]string{}, history: history{}, journals: map[string]journal{}, started: time.Now(), plugs: plugs{clients: map[string]plug{}, readings: map[string]PlugReading{}}}
 }
 func (s *Service) sources(ctx context.Context) ([]model.NUTSource, error) {
 	a, e := store.List[model.NUTSource](ctx, s.st, store.KindUPSSource)
@@ -80,7 +82,7 @@ func (s *Service) Snapshot() any {
 	for k, v := range s.states {
 		states[k] = v
 	}
-	return map[string]any{"sources": sources, "ups": readings, "states": states, "defaults": model.DefaultOutagePolicy(), "drivers": nut.SupportedDrivers}
+	return map[string]any{"sources": sources, "ups": readings, "states": states, "defaults": model.DefaultOutagePolicy(), "drivers": nut.SupportedDrivers, "plugs": s.plugReadings(), "plug_types": supportedPlugs}
 }
 func (s *Service) Suppressed(id string) bool {
 	s.mu.RLock()
@@ -247,6 +249,8 @@ func (s *Service) Run(ctx context.Context) {
 	active := 0
 	lastFlush := time.Now()
 	lastTick := time.Time{}
+	var plugPolling atomic.Bool
+	lastPlugs := time.Time{}
 	defer func() {
 		c, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
@@ -285,6 +289,13 @@ func (s *Service) Run(ctx context.Context) {
 					s.invalidate(id)
 				}
 			}
+		}
+		if now.Sub(lastPlugs) >= 30*time.Second && plugPolling.CompareAndSwap(false, true) {
+			lastPlugs = now
+			go func() {
+				defer plugPolling.Store(false)
+				s.pollPlugs(ctx)
+			}()
 		}
 		if now.Sub(lastTick) >= time.Second {
 			if e := s.advance(ctx, now); e != nil && ctx.Err() == nil {

@@ -5,7 +5,7 @@ This file is for coding agents and contributors. RackPilot controls real power. 
 ## Hard rules
 
 - **Graceful only.** Do not add force-stop, IPMI `off`/`cycle`/`reset`, Redfish `ForceOff`/`ForceRestart`, ATX long-press, `qm stop`/`pct stop` or automatic outlet power-cycling as a fallback. Tests assert these are never sent.
-- **Unreachable is not off.** Only trusted, identity-bound evidence (hypervisor, BMC, commissioned outlet) may justify cutting power. Agent-only systems finish as `done_unverified`.
+- **Unreachable is not off.** Only trusted, identity-bound evidence (hypervisor, BMC, commissioned outlet) may justify cutting power. Agent-only systems finish as `done_unverified`. The single exception is the owner-set per-outlet `unverified_grace_min`: a load that acknowledged its shutdown, went silent and stayed silent for that many minutes may be cut. It defaults to 0, a load that answers again blocks the cut, and `standby_max_w` can additionally require low metered draw.
 - **Never replay ambiguous commands.** A step that was `issuing` when the process died becomes `unknown` and waits for an operator.
 - **Fresh installs stay disarmed.** `automation.armed` defaults to false. Arming needs the typed confirmation `ARM`, and each schedule and power domain is armed separately.
 - **Fail closed on storage.** Never create a new database when the data marker or mount is missing.
