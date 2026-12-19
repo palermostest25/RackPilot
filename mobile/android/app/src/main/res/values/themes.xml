@@ -1,0 +1,9 @@
+<resources>
+    <style name="Theme.RackPilot" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/background</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+    <color name="background">#F4F6FB</color>
+    <color name="icon_background">#0E1430</color>
+</resources>

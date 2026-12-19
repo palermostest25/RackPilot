@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: Apache-2.0
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/palermostest25/RackPilot/internal/engine"
+	"github.com/palermostest25/RackPilot/internal/model"
+)
+
+func phoneCall(t *testing.T, a *App, method, path, tok string, body any, status int) object {
+	t.Helper()
+	var data []byte
+	if body != nil {
+		data, _ = json.Marshal(body)
+	}
+	r := httptest.NewRequest(method, "/api/v1/mobile/"+path, bytes.NewReader(data))
+	if tok != "" {
+		r.Header.Set("Authorization", "Bearer "+tok)
+	}
+	w := httptest.NewRecorder()
+	a.ServeHTTP(w, r)
+	if w.Code != status {
+		t.Fatalf("%s status %d, wanted %d: %s", path, w.Code, status, w.Body.String())
+	}
+	var res object
+	json.Unmarshal(w.Body.Bytes(), &res)
+	return res
+}
+
+func ownerRig(t *testing.T) *browser {
+	b := rig(t, false)
+	b.call(t, "session", nil, 200)
+	raw, err := os.ReadFile(filepath.Join(b.a.st.Dir, "setup-token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.call(t, "setup", object{"username": "owner", "password": token(), "token": string(bytes.TrimSpace(raw))}, 200)
+	return b
+}
+
+func TestPhonePairingAndRevocation(t *testing.T) {
+	b := ownerRig(t)
+	b.call(t, "phones", object{"action": "pair"}, 400) // no controller URL yet
+	b.call(t, "settings", object{"values": object{"general.base_url": "https://rackpilot.example.invalid:8787"}}, 200)
+	p := b.call(t, "phones", object{"action": "pair"}, 200)
+	code, _ := p["code"].(string)
+	if len(code) != 9 || !strings.HasPrefix(p["qr"].(string), "data:image/png;base64,") || !strings.HasPrefix(p["link"].(string), "rackpilot://pair?") {
+		t.Fatalf("bad pairing payload: %v", p["link"])
+	}
+	// Wrong code, browser requests and bad platforms are refused.
+	phoneCall(t, b.a, "POST", "pair", "", object{"code": "AAAA-AAAA", "name": "iPhone", "platform": "ios"}, 403)
+	r := httptest.NewRequest("POST", "/api/v1/mobile/pair", strings.NewReader(`{"code":"`+code+`","name":"x","platform":"ios"}`))
+	r.Header.Set("Origin", "https://evil.example.invalid")
+	w := httptest.NewRecorder()
+	b.a.ServeHTTP(w, r)
+	if w.Code != 403 {
+		t.Fatal("browser pairing allowed", w.Code)
+	}
+	phoneCall(t, b.a, "POST", "pair", "", object{"code": code, "name": "x", "platform": "web"}, 400)
+	// Codes are case- and dash-insensitive and single use.
+	res := phoneCall(t, b.a, "POST", "pair", "", object{"code": strings.ToLower(strings.ReplaceAll(code, "-", "")), "name": "Sam's iPhone", "platform": "ios"}, 200)
+	tok, _ := res["token"].(string)
+	if !strings.HasPrefix(tok, phoneToken) {
+		t.Fatal("no token")
+	}
+	phoneCall(t, b.a, "POST", "pair", "", object{"code": code, "name": "again", "platform": "android"}, 403)
+	var stored string
+	b.a.st.DB.QueryRow("SELECT token_hash FROM devices").Scan(&stored)
+	if stored == tok || stored != hash(tok) {
+		t.Fatal("token stored in clear")
+	}
+	phoneCall(t, b.a, "GET", "status", "", nil, 401)
+	phoneCall(t, b.a, "GET", "status", phoneToken+"forged", nil, 401)
+	st := phoneCall(t, b.a, "GET", "status", tok, nil, 200)
+	if st["version"] == nil || st["guests"] == nil {
+		t.Fatal("status incomplete", st)
+	}
+	phones := b.call(t, "state", nil, 200)["phones"].([]any)
+	if len(phones) != 1 {
+		t.Fatal("phone not listed")
+	}
+	raw, _ := json.Marshal(phones)
+	if bytes.Contains(raw, []byte(tok)) || bytes.Contains(raw, []byte(stored)) {
+		t.Fatal("token exposed in state")
+	}
+	id := phones[0].(map[string]any)["id"].(string)
+	b.a.st.DB.Exec("UPDATE sessions SET reauth_at=0")
+	b.call(t, "phones", object{"action": "revoke", "id": id}, 428)
+	b.call(t, "reauth", object{"password": "wrong"}, 400)
+	b.a.st.DB.Exec("UPDATE sessions SET reauth_at=unixepoch()")
+	b.call(t, "phones", object{"action": "revoke", "id": id}, 200)
+	phoneCall(t, b.a, "GET", "status", tok, nil, 401)
+}
+
+func TestPhoneMovesTonightsShutdown(t *testing.T) {
+	b := ownerRig(t)
+	b.call(t, "settings", object{"values": object{"general.base_url": "https://rackpilot.example.invalid:8787"}}, 200)
+	code := b.call(t, "phones", object{"action": "pair"}, 200)["code"]
+	tok := phoneCall(t, b.a, "POST", "pair", "", object{"code": code, "name": "Pixel", "platform": "android"}, 200)["token"].(string)
+
+	ctx := t.Context()
+	h := model.System{ID: "nas", Name: "NAS", Kind: model.KindLinux, Methods: []model.Method{{Type: "ssh", Roles: []string{"shutdown", "observe"}, Params: map[string]string{"host": "192.0.2.10"}}}}
+	if err := b.a.st.Put(ctx, "system", h.ID, h); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	down := now.Add(3 * time.Hour).Truncate(time.Minute)
+	sc := model.Schedule{ID: "night", Name: "Night", Enabled: true, Timezone: "UTC", Days: [7]bool{true, true, true, true, true, true, true},
+		ShutdownAt: down.Format("15:04"), StartAt: down.Add(2 * time.Hour).Format("15:04"), StartEnabled: true, WarningMin: 10, Targets: model.Targets{Systems: []string{"nas"}}}
+	if err := b.a.st.Put(ctx, "schedule", sc.ID, sc); err != nil {
+		t.Fatal(err)
+	}
+	st := phoneCall(t, b.a, "GET", "status", tok, nil, 200)
+	next, _ := st["routine"].(map[string]any)["next"].(map[string]any)
+	if next == nil {
+		t.Fatal("no next shutdown", st["routine"])
+	}
+	key := next["key"].(string)
+	at, _ := time.Parse(time.RFC3339, next["at"].(string))
+	if !at.Equal(down) || next["wake_at"] == nil {
+		t.Fatal("unexpected next shutdown", next)
+	}
+	// Earlier through the time picker.
+	early := now.Add(time.Hour).Truncate(time.Minute)
+	st = phoneCall(t, b.a, "POST", "routine", tok, object{"action": "set", "key": key, "at": early}, 200)
+	next = st["routine"].(map[string]any)["next"].(map[string]any)
+	if at, _ = time.Parse(time.RFC3339, next["at"].(string)); !at.Equal(early) {
+		t.Fatal("not moved earlier", next)
+	}
+	// Later again (still earlier than planned) through the same picker.
+	later := early.Add(30 * time.Minute)
+	st = phoneCall(t, b.a, "POST", "routine", tok, object{"action": "set", "key": key, "at": later}, 200)
+	next = st["routine"].(map[string]any)["next"].(map[string]any)
+	if at, _ = time.Parse(time.RFC3339, next["at"].(string)); !at.Equal(later) {
+		t.Fatal("not moved later", next)
+	}
+	phoneCall(t, b.a, "POST", "routine", tok, object{"action": "reset", "key": key}, 200)
+	phoneCall(t, b.a, "POST", "routine", tok, object{"action": "set", "key": key, "at": now.Add(-time.Hour)}, 200)
+	// A time in the past means now; the job starts in its warning period.
+	j, _ := engine.JobByOccurrence(ctx, b.a.st, key)
+	if j == nil || !j.DryRun {
+		t.Fatalf("expected a dry-run job for a disarmed schedule: %+v", j)
+	}
+	phoneCall(t, b.a, "POST", "routine", tok, object{"action": "bogus", "key": key}, 409)
+	phoneCall(t, b.a, "POST", "routine", tok, object{"action": "delay", "key": key, "minutes": 0}, 409)
+	phoneCall(t, b.a, "POST", "routine", tok, object{"action": "skip", "key": "job:x"}, 400)
+}

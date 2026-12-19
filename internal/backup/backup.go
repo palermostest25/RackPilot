@@ -212,6 +212,7 @@ func check(ctx context.Context, dir string, key []byte, prepare bool) (err error
  DELETE FROM sessions;
  DELETE FROM action_tokens;
  DELETE FROM enroll_tokens;
+ DELETE FROM pair_codes;
  INSERT OR REPLACE INTO settings(key,value) VALUES('automation.armed','false');
  UPDATE jobs SET state='aborted',lease_owner='',lease_until=0,summary='Aborted by offline restore',
  updated_at=unixepoch()*1000,finished_at=unixepoch()*1000 WHERE state IN ('running','pending','blocked');

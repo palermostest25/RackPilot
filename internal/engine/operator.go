@@ -273,6 +273,61 @@ func (e *Executor) Delay(ctx context.Context, jobID string, d time.Duration, max
 	return nb, nil
 }
 
+// Advance moves a pending job's start earlier ("shut down early"). A time in
+// the past means now. The original start is kept so Restore can undo it.
+func (e *Executor) Advance(ctx context.Context, jobID string, at time.Time, actor string) (time.Time, error) {
+	e.control.Lock()
+	defer e.control.Unlock()
+	j, err := LoadJob(ctx, e.St, jobID)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if j.State != JobPending {
+		return time.Time{}, fmt.Errorf("%w: only jobs in their warning period can be moved", ErrStepState)
+	}
+	if j.Priority >= PrioOutage {
+		return time.Time{}, errors.New("outage protection owns this job")
+	}
+	if now := e.Now(); at.Before(now) {
+		at = now
+	}
+	at = at.Truncate(time.Second)
+	if !at.Before(j.NotBefore) {
+		return time.Time{}, fmt.Errorf("%w: choose a time before the planned %s", ErrStepState, j.NotBefore.Format("15:04"))
+	}
+	if j.Meta.EarlyFrom == nil {
+		was := j.NotBefore
+		j.Meta.EarlyFrom = &was
+	}
+	if err := SetJobState(ctx, e.St, jobID, JobPending, "", &j.Meta, &at); err != nil {
+		return time.Time{}, err
+	}
+	e.Bus.Emit(ctx, events.Event{Severity: model.SevNotice, Category: "job.advanced", Actor: actor, JobID: jobID, Message: "job moved earlier to " + at.Format(time.RFC3339)})
+	e.Poke(jobID)
+	return at, nil
+}
+
+// Restore undoes Advance on a job that is still waiting.
+func (e *Executor) Restore(ctx context.Context, jobID, actor string) (time.Time, error) {
+	e.control.Lock()
+	defer e.control.Unlock()
+	j, err := LoadJob(ctx, e.St, jobID)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if j.State != JobPending || j.Meta.EarlyFrom == nil {
+		return time.Time{}, fmt.Errorf("%w: nothing to restore", ErrStepState)
+	}
+	nb := *j.Meta.EarlyFrom
+	j.Meta.EarlyFrom = nil
+	if err := SetJobState(ctx, e.St, jobID, JobPending, "", &j.Meta, &nb); err != nil {
+		return time.Time{}, err
+	}
+	e.Bus.Emit(ctx, events.Event{Severity: model.SevNotice, Category: "job.restored", Actor: actor, JobID: jobID, Message: "job back to its planned time " + nb.Format(time.RFC3339)})
+	e.Poke(jobID)
+	return nb, nil
+}
+
 // Release lifts the post-restart hold (fresh telemetry received).
 func (e *Executor) Release(ctx context.Context, jobID string) error {
 	e.control.Lock()

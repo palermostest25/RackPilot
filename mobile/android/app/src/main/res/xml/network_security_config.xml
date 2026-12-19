@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- RackPilot runs on the home network. A self-signed controller is trusted
+     only through the certificate pin from pairing (see Api.kt). Plain HTTP
+     is allowed for controllers without TLS; the app labels them. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

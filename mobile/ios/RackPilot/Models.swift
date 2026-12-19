@@ -1,0 +1,218 @@
+import Foundation
+
+/// Parses a Go time (RFC 3339 with up to nine fractional digits). The zero time is nil.
+func parseTime(_ s: String?) -> Date? {
+    guard var s, !s.isEmpty, !s.hasPrefix("0001-") else { return nil }
+    if let dot = s.firstIndex(of: "."), let end = s[dot...].firstIndex(where: { $0 == "Z" || $0 == "+" || $0 == "-" }) {
+        s.removeSubrange(dot..<end)
+    }
+    let f = ISO8601DateFormatter()
+    f.formatOptions = [.withInternetDateTime]
+    return f.date(from: s)
+}
+
+struct Occurrence: Codable, Equatable {
+    var key: String
+    var at: String
+    var planned: String?
+    var wakeAt: String?
+}
+
+struct Routine: Codable, Equatable {
+    var id: String = ""
+    var name: String = ""
+    var armed: Bool = false
+    var shutdownAt: String = ""
+    var startAt: String = ""
+    var startEnabled: Bool = false
+    var warningMin: Int = 0
+    var next: Occurrence?
+    var skipped: [Occurrence] = []
+
+    init() {}
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        armed = try c.decodeIfPresent(Bool.self, forKey: .armed) ?? false
+        shutdownAt = try c.decodeIfPresent(String.self, forKey: .shutdownAt) ?? ""
+        startAt = try c.decodeIfPresent(String.self, forKey: .startAt) ?? ""
+        startEnabled = try c.decodeIfPresent(Bool.self, forKey: .startEnabled) ?? false
+        warningMin = try c.decodeIfPresent(Int.self, forKey: .warningMin) ?? 0
+        next = try c.decodeIfPresent(Occurrence.self, forKey: .next)
+        skipped = try c.decodeIfPresent([Occurrence].self, forKey: .skipped) ?? []
+    }
+}
+
+struct JobInfo: Codable, Equatable {
+    var id: String
+    var key: String?
+    var kind: String
+    var state: String
+    var dryRun: Bool?
+    var notBefore: String?
+    var finishedAt: String?
+    var total: Int?
+    var done: Int?
+    var failed: Int?
+    var summary: String?
+}
+
+struct Asleep: Codable, Equatable {
+    var since: String?
+    var wakeAt: String?
+}
+
+struct Host: Codable, Equatable, Identifiable {
+    var id: String
+    var name: String
+    var state: String
+}
+
+struct Guests: Codable, Equatable {
+    var running: Int = 0
+    var total: Int = 0
+}
+
+struct Ups: Codable, Equatable {
+    var name: String?
+    var stale: Bool?
+    var online: Bool?
+    var onBattery: Bool?
+    var lowBattery: Bool?
+    var charge: Double?
+    var runtimeS: Double?
+    var loadPct: Double?
+    var loadW: Double?
+}
+
+struct Status: Codable, Equatable {
+    var serverTime: String?
+    var timezone: String?
+    var version: String?
+    var armed: Bool?
+    var maxDelayMin: Int?
+    var routine: Routine?
+    var job: JobInfo?
+    var last: JobInfo?
+    var asleep: Asleep?
+    var hosts: [Host]?
+    var guests: Guests?
+    var ups: Ups?
+
+    var zone: TimeZone { timezone.flatMap(TimeZone.init(identifier:)) ?? .current }
+
+    static func decode(_ data: Data) throws -> Status {
+        let d = JSONDecoder()
+        d.keyDecodingStrategy = .convertFromSnakeCase
+        return try d.decode(Status.self, from: data)
+    }
+
+    func encoded() -> Data? {
+        let e = JSONEncoder()
+        e.keyEncodingStrategy = .convertToSnakeCase
+        return try? e.encode(self)
+    }
+}
+
+/// What the rack is doing, reduced to the one thing the home screen leads with.
+enum Hero: Equatable {
+    case scheduled(key: String, at: Date, planned: Date?, wake: Date?, warning: Bool, dryRun: Bool)
+    case shuttingDown(done: Int, total: Int, dryRun: Bool)
+    case wakingUp(done: Int, total: Int)
+    case asleep(since: Date?, wake: Date?)
+    case needsAttention(String)
+    case noRoutine
+
+    var kind: String {
+        switch self {
+        case .scheduled(_, _, _, _, let w, _): return w ? "warning" : "scheduled"
+        case .shuttingDown: return "running"
+        case .wakingUp: return "waking"
+        case .asleep: return "asleep"
+        case .needsAttention: return "attention"
+        case .noRoutine: return "none"
+        }
+    }
+}
+
+extension Status {
+    var hero: Hero {
+        if let j = job {
+            if j.state == "blocked" { return .needsAttention((j.summary ?? "").isEmpty ? "A step needs attention in RackPilot." : j.summary!) }
+            if j.kind == "shutdown" && j.state == "running" { return .shuttingDown(done: j.done ?? 0, total: j.total ?? 0, dryRun: j.dryRun ?? false) }
+            if j.kind == "startup" { return .wakingUp(done: j.done ?? 0, total: j.total ?? 0) }
+        }
+        if let a = asleep { return .asleep(since: parseTime(a.since), wake: parseTime(a.wakeAt)) }
+        guard let r = routine, let n = r.next, let at = parseTime(n.at) else { return .noRoutine }
+        let warning = job?.kind == "shutdown" && job?.state == "pending" && job?.key == n.key
+        let dry = (job?.dryRun ?? false) || !r.armed || !(armed ?? false)
+        return .scheduled(key: n.key, at: at, planned: parseTime(n.planned), wake: parseTime(n.wakeAt), warning: warning, dryRun: dry)
+    }
+
+    /// Tonight's shutdown skipped by the owner, if any (shown with Undo).
+    func skippedTonight(now: Date = Date()) -> Occurrence? {
+        let next = parseTime(routine?.next?.at)
+        return routine?.skipped.first { s in
+            guard let at = parseTime(s.at) else { return false }
+            return at > now && (next == nil || at < next!)
+        }
+    }
+}
+
+extension Date {
+    func clock(_ zone: TimeZone) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_GB")
+        f.timeZone = zone
+        f.dateFormat = "HH:mm"
+        return f.string(from: self)
+    }
+
+    func day(_ zone: TimeZone, now: Date = Date()) -> String {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = zone
+        let d = cal.startOfDay(for: self), today = cal.startOfDay(for: now)
+        let diff = cal.dateComponents([.day], from: today, to: d).day ?? 0
+        switch diff {
+        case 0: return self > now && cal.component(.hour, from: self) >= 17 ? "Tonight" : "Today"
+        case 1: return "Tomorrow"
+        case -1: return "Yesterday"
+        default:
+            let f = DateFormatter()
+            f.timeZone = zone
+            f.dateFormat = "EEE d MMM"
+            return f.string(from: self)
+        }
+    }
+}
+
+/// "1 h 52 min", "8 min", "under a minute".
+func human(_ seconds: TimeInterval) -> String {
+    let m = Int(seconds / 60)
+    if seconds < 60 { return "under a minute" }
+    let h = m / 60, r = m % 60
+    if h == 0 { return "\(r) min" }
+    if r == 0 { return "\(h) h" }
+    return "\(h) h \(r) min"
+}
+
+/// Pairing details from the QR code or typed by hand.
+struct PairLink: Equatable {
+    var url: String
+    var code: String
+    var pin: String?
+
+    /// rackpilot://pair?u=<server>&c=<code>&p=<sha256 of the TLS certificate>
+    static func parse(_ text: String) -> PairLink? {
+        guard let c = URLComponents(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
+              c.scheme == "rackpilot", c.host == "pair" else { return nil }
+        let q = Dictionary((c.queryItems ?? []).map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { a, _ in a })
+        guard var url = q["u"], let code = q["c"], !code.isEmpty,
+              url.hasPrefix("https://") || url.hasPrefix("http://") else { return nil }
+        while url.hasSuffix("/") { url.removeLast() }
+        var pin = q["p"]?.lowercased()
+        if let p = pin, p.count != 64 || !p.allSatisfy({ $0.isHexDigit }) { pin = nil }
+        return PairLink(url: url, code: code, pin: pin)
+    }
+}

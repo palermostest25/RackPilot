@@ -67,6 +67,8 @@ type JobMeta struct {
 	InventoryHash string                      `json:"inventory_hash,omitempty"`
 	ScheduleHash  string                      `json:"schedule_hash,omitempty"`
 	Expedite      bool                        `json:"expedite"`
+	// EarlyFrom is the start time before the owner moved the job earlier.
+	EarlyFrom *time.Time `json:"early_from,omitempty"`
 }
 
 // Job is a durable orchestration run.

@@ -2,6 +2,7 @@ import {useState} from 'react'
 import {ChevronRight,Check} from 'lucide-react'
 import {api,notify,type Props} from './shared'
 import {Action,Form,download,fields,list} from './ui'
+import {Phones} from './Phones'
 function SettingsForm({data,refresh,general=false}:Props & {general?:boolean}){
  const [changes,set]=useState<any>({}),[query,search]=useState('')
  const match=(d:any)=>[d.section,d.label,d.help,d.key].join(' ').toLowerCase().includes(query.toLowerCase())
@@ -67,10 +68,10 @@ function Updates({data,refresh}:Props){
 }
 export default function Preferences(p:Props){
  const owner=p.data.user.role==='owner'
- const tabs=['Preferences',...owner?['Users','Backups']:[],'Diagnostics']
+ const tabs=['Preferences',...owner?['Users','Backups']:[],...['owner','admin'].includes(p.data.user.role)&&!p.data.demo?['Phones']:[],'Diagnostics']
  const [tab,change]=useState(tabs.includes(location.hash.split('/')[1])?location.hash.split('/')[1]:tabs[0]),[report,set]=useState<any>()
  return <div className="stack"><div className="row">{tabs.map(t=><button key={t} aria-pressed={t===tab} className={t===tab?'primary':''} onClick={()=>change(t)}>{t}</button>)}<a className="button" href="#systems/integration">Integrations</a></div>
- {tab==='Preferences'?<SettingsForm {...p}/>:tab==='Users'?<Users {...p}/>:tab==='Backups'?<Backups {...p}/>:<div className="stack"><Updates {...p}/><section className="card stack"><h2>Controller · {p.data.version}</h2><div className="row"><Action run={async()=>set(await api('diagnostics'))}>Run diagnostics</Action>{report&&<button onClick={()=>download('diagnostics.json',report)}>Download report</button>}</div>{report&&<pre>{JSON.stringify(report,null,2)}</pre>}</section></div>}</div>
+ {tab==='Preferences'?<SettingsForm {...p}/>:tab==='Users'?<Users {...p}/>:tab==='Backups'?<Backups {...p}/>:tab==='Phones'?<Phones {...p}/>:<div className="stack"><Updates {...p}/><section className="card stack"><h2>Controller · {p.data.version}</h2><div className="row"><Action run={async()=>set(await api('diagnostics'))}>Run diagnostics</Action>{report&&<button onClick={()=>download('diagnostics.json',report)}>Download report</button>}</div>{report&&<pre>{JSON.stringify(report,null,2)}</pre>}</section></div>}</div>
 }
 export function Setup(p:Props){
  const steps=[

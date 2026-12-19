@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -76,7 +77,7 @@ func TestOpenFailsClosed(t *testing.T) {
 }
 
 func TestSchemaValidation(t *testing.T) {
-	for _, q := range []string{"DROP TABLE users", "DELETE FROM schema_migrations", "INSERT INTO schema_migrations VALUES (2,1)", "CREATE TRIGGER unexpected AFTER INSERT ON jobs BEGIN DELETE FROM users; END"} {
+	for _, q := range []string{"DROP TABLE users", "DELETE FROM schema_migrations", fmt.Sprintf("INSERT INTO schema_migrations VALUES (%d,1)", SchemaVersion()+1), "CREATE TRIGGER unexpected AFTER INSERT ON jobs BEGIN DELETE FROM users; END"} {
 		st := fixture(t)
 		if _, err := st.DB.Exec(q); err != nil {
 			t.Fatal(err)

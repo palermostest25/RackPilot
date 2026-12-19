@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- rack units -->
+    <path android:fillColor="#FFFFFF" android:pathData="M33,52h42a3,3 0,0 1,3 3v5a3,3 0,0 1,-3 3h-42a3,3 0,0 1,-3 -3v-5a3,3 0,0 1,3 -3z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M33,66h42a3,3 0,0 1,3 3v5a3,3 0,0 1,-3 3h-42a3,3 0,0 1,-3 -3v-5a3,3 0,0 1,3 -3z" />
+    <path android:fillColor="#1B2559" android:pathData="M36,56.5h3v2h-3zM36,70.5h3v2h-3z" />
+    <path android:fillColor="#7C8CFF" android:pathData="M66,56.5h7v2h-7zM66,70.5h7v2h-7z" />
+    <!-- crescent moon -->
+    <path android:fillColor="#FFD27A" android:pathData="M62,30a13,13 0,1 0,10 21a11,11 0,1 1,-10 -21z" />
+</vector>

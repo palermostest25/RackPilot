@@ -10,3 +10,11 @@
 /coverage.*
 /web/test-results/
 /web/playwright-report/
+/mobile/android/.gradle/
+/mobile/android/.kotlin/
+/mobile/android/build/
+/mobile/android/app/build/
+/mobile/android/local.properties
+/mobile/ios/build/
+/mobile/ios/*.xcodeproj/
+/mobile/ios/RackPilot/Info.plist

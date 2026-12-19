@@ -112,7 +112,7 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(w, 403, "insufficient permissions")
 			return
 		}
-		if write && !a.demo && time.Now().Unix()-u.reauth > int64(a.cfg.Int("auth.reauth_min"))*60 && (slices.Contains([]string{"user", "backup", "restore", "import", "settings", "save", "delete", "routine", "test-run"}, p) || strings.HasPrefix(p, "power/") || strings.HasPrefix(p, "fleet/")) {
+		if write && !a.demo && time.Now().Unix()-u.reauth > int64(a.cfg.Int("auth.reauth_min"))*60 && (slices.Contains([]string{"user", "backup", "restore", "import", "settings", "save", "delete", "routine", "test-run", "phones"}, p) || strings.HasPrefix(p, "power/") || strings.HasPrefix(p, "fleet/")) {
 			fail(w, 428, "confirm your password")
 			return
 		}
@@ -265,6 +265,11 @@ func (a *App) state(ctx context.Context, u user) (object, error) {
 		}
 	}
 	o["users"] = users
+	if u.admin() {
+		if o["phones"], e = listPhones(ctx, a.st); e != nil {
+			return nil, e
+		}
+	}
 	return o, nil
 }
 func (a *App) mutate(r *http.Request, p string, u user) (any, error) {
@@ -310,6 +315,8 @@ func (a *App) mutate(r *http.Request, p string, u user) (any, error) {
 		return a.sc.TestRun(ctx, q.Schedule, u.Username, q.Mode == "start")
 	case "routine":
 		return a.routine(r)
+	case "phones":
+		return a.phones(r, u)
 	case "import":
 		return a.importConfig(r)
 	case "save", "delete":

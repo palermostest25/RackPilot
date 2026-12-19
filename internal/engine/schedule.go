@@ -31,6 +31,10 @@ type Occurrence struct {
 	WarnAt     time.Time `json:"warn_at"`
 	Key        string    `json:"key"`
 	Skipped    string    `json:"skipped,omitempty"` // reason when not running
+	// Set by NextShutdown: the time the schedule itself gives, and whether
+	// the owner moved this occurrence earlier.
+	Planned *time.Time `json:"planned,omitempty"`
+	Early   bool       `json:"early,omitempty"`
 }
 
 // OccKey builds an occurrence key.
@@ -148,7 +152,21 @@ const (
 	OvDelay  = "delay"
 	OvMissed = "missed"
 	OvPause  = "pause_all"
+	// OvEarly holds an RFC 3339 time that replaces a later planned shutdown.
+	OvEarly = "early"
 )
+
+// maxEarly bounds how far ahead of the planned time a shutdown may be moved.
+const maxEarly = 12 * time.Hour
+
+func earlyOverride(ctx context.Context, st *store.Store, occKey string) (time.Time, bool) {
+	v, ok := GetOverride(ctx, st, OvEarly, occKey)
+	if !ok {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339, v)
+	return t, err == nil
+}
 
 // SetOverride records an override for an occurrence key.
 func SetOverride(ctx context.Context, st *store.Store, kind, occKey, value, actor string) error {
@@ -254,7 +272,15 @@ func (s *Scheduler) Tick(ctx context.Context) {
 }
 
 func (s *Scheduler) handleShutdown(ctx context.Context, sc model.Schedule, o Occurrence, now time.Time, catch time.Duration) {
-	if now.Before(o.WarnAt) {
+	warnAt := o.WarnAt
+	early, hasEarly := earlyOverride(ctx, s.St, o.Key)
+	if hasEarly {
+		// The warning keeps its lead time ahead of the earlier shutdown.
+		if w := early.Add(-o.At.Sub(o.WarnAt)); w.Before(warnAt) {
+			warnAt = w
+		}
+	}
+	if now.Before(warnAt) {
 		return
 	}
 	if j, _ := JobByOccurrence(ctx, s.St, o.Key); j != nil {
@@ -271,6 +297,11 @@ func (s *Scheduler) handleShutdown(ctx context.Context, sc model.Schedule, o Occ
 		delay, _ = strconv.Atoi(v)
 	}
 	at := o.At.Add(time.Duration(delay) * time.Minute)
+	var earlyFrom *time.Time
+	if hasEarly && early.Before(at) {
+		planned := at
+		at, delay, earlyFrom = early, 0, &planned
+	}
 	if sc.ActiveSince != nil && at.Before(*sc.ActiveSince) {
 		return // Never catch up a shutdown that predates activation.
 	}
@@ -290,7 +321,7 @@ func (s *Scheduler) handleShutdown(ctx context.Context, sc model.Schedule, o Occ
 		return
 	}
 	j, err := s.Ex.Create(ctx, JobSpec{Kind: "shutdown", Targets: targets, Reason: "schedule " + sc.Name, RequestedBy: "schedule:" + sc.ID, Priority: PrioScheduled,
-		DryRun: !sc.Armed, OccurrenceKey: o.Key, NotBefore: at, Meta: JobMeta{ScheduleID: sc.ID, ScheduleHash: scheduleHash(sc), OutletCut: sc.OutletCut, DelayedMin: delay}, PlanOpts: PlanOptions{Kind: "scheduled"}})
+		DryRun: !sc.Armed, OccurrenceKey: o.Key, NotBefore: at, Meta: JobMeta{ScheduleID: sc.ID, ScheduleHash: scheduleHash(sc), OutletCut: sc.OutletCut, DelayedMin: delay, EarlyFrom: earlyFrom}, PlanOpts: PlanOptions{Kind: "scheduled"}})
 	if err != nil {
 		if !errors.Is(err, ErrDuplicateOccurrence) {
 			s.Bus.Emit(ctx, events.Event{Severity: model.SevWarning, Category: "schedule.error", Target: sc.ID, Message: sc.Name + ": could not create job: " + err.Error()})
@@ -377,8 +408,32 @@ func (s *Scheduler) Skip(ctx context.Context, occKey, actor string) error {
 	return nil
 }
 
+// Unskip undoes an owner's Skip before the warning period created a job.
+// Skips recorded by the scheduler itself (outage handling) stay.
+func (s *Scheduler) Unskip(ctx context.Context, occKey, actor string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v, ok := GetOverride(ctx, s.St, OvSkip, occKey)
+	if !ok || !strings.HasPrefix(occKey, "sched:") {
+		return fmt.Errorf("%w: this shutdown is not skipped", ErrStepState)
+	}
+	if !strings.HasPrefix(v, "skipped by ") {
+		return fmt.Errorf("%w: %s", ErrStepState, v)
+	}
+	if j, err := JobByOccurrence(ctx, s.St, occKey); err != nil {
+		return err
+	} else if j != nil {
+		return fmt.Errorf("%w: the cancelled shutdown cannot be restored; use Shut down now", ErrStepState)
+	}
+	if err := ClearOverride(ctx, s.St, OvSkip, occKey); err != nil {
+		return err
+	}
+	s.Bus.Emit(ctx, events.Event{Severity: model.SevNotice, Category: "schedule.unskipped", Actor: actor, Message: "occurrence " + occKey + " no longer skipped"})
+	return nil
+}
+
 // Delay postpones an occurrence by d (pending job or future occurrence).
-func (s *Scheduler) Delay(ctx context.Context, occKey string, d, max time.Duration, actor string) (time.Time, error) {
+func (s *Scheduler) Delay(ctx context.Context, occKey string, d, limit time.Duration, actor string) (time.Time, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if d <= 0 || d%time.Minute != 0 || !strings.HasPrefix(occKey, "sched:") {
@@ -387,21 +442,160 @@ func (s *Scheduler) Delay(ctx context.Context, occKey string, d, max time.Durati
 	if j, err := JobByOccurrence(ctx, s.St, occKey); err != nil {
 		return time.Time{}, err
 	} else if j != nil {
-		return s.Ex.Delay(ctx, j.ID, d, max, actor)
+		return s.Ex.Delay(ctx, j.ID, d, limit, actor)
 	}
+	clearEarly := false
 	cur := 0
 	if v, ok := GetOverride(ctx, s.St, OvDelay, occKey); ok {
 		cur, _ = strconv.Atoi(v)
 	}
 	total := time.Duration(cur)*time.Minute + d
-	if max > 0 && total > max {
-		return time.Time{}, fmt.Errorf("total delay would exceed %s", max)
+	if early, ok := earlyOverride(ctx, s.St, occKey); ok {
+		// Delaying an occurrence moved earlier delays from the early time.
+		o, err := s.occurrence(ctx, occKey)
+		if err != nil {
+			return time.Time{}, err
+		}
+		next := early.Add(d)
+		if next.Before(o.At.Add(time.Duration(cur) * time.Minute)) {
+			if err := SetOverride(ctx, s.St, OvEarly, occKey, next.Format(time.RFC3339), actor); err != nil {
+				return time.Time{}, err
+			}
+			s.Bus.Emit(ctx, events.Event{Severity: model.SevNotice, Category: "schedule.delayed", Actor: actor, Message: fmt.Sprintf("occurrence %s delayed by %s", occKey, d)})
+			return next, nil
+		}
+		total = max(next.Sub(o.At).Truncate(time.Minute), 0)
+		clearEarly = true
+	}
+	if limit > 0 && total > limit {
+		return time.Time{}, fmt.Errorf("total delay would exceed %s", limit)
+	}
+	if clearEarly {
+		if err := ClearOverride(ctx, s.St, OvEarly, occKey); err != nil {
+			return time.Time{}, err
+		}
 	}
 	if err := SetOverride(ctx, s.St, OvDelay, occKey, strconv.Itoa(int(total/time.Minute)), actor); err != nil {
 		return time.Time{}, err
 	}
 	s.Bus.Emit(ctx, events.Event{Severity: model.SevNotice, Category: "schedule.delayed", Actor: actor, Message: fmt.Sprintf("occurrence %s delayed by %s", occKey, d)})
 	return time.Time{}, nil
+}
+
+// Early moves a scheduled shutdown to at: now or later, before the planned
+// time and at most twelve hours ahead of it. The occurrence key stays, so the
+// paired morning start still runs. It returns the new shutdown time.
+func (s *Scheduler) Early(ctx context.Context, occKey string, at time.Time, actor string) (time.Time, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !strings.HasPrefix(occKey, "sched:") || !strings.HasSuffix(occKey, ":shutdown") {
+		return time.Time{}, ErrStepState
+	}
+	now := s.Now()
+	if at.Before(now) {
+		at = now
+	}
+	at = at.Truncate(time.Second)
+	j, err := JobByOccurrence(ctx, s.St, occKey)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if j != nil {
+		if j.Priority >= PrioOutage {
+			return time.Time{}, ErrStepState
+		}
+		if j.State != JobPending {
+			return time.Time{}, fmt.Errorf("%w: tonight's shutdown already started", ErrStepState)
+		}
+		if j.NotBefore.Sub(at) > maxEarly {
+			return time.Time{}, fmt.Errorf("%w: a shutdown can move at most %s earlier", ErrStepState, maxEarly)
+		}
+		t, err := s.Ex.Advance(ctx, j.ID, at, actor)
+		if err != nil {
+			return time.Time{}, err
+		}
+		return t, SetOverride(ctx, s.St, OvEarly, occKey, t.Format(time.RFC3339), actor)
+	}
+	o, err := s.occurrence(ctx, occKey)
+	if err != nil {
+		return time.Time{}, err
+	}
+	for _, k := range []string{OvSkip, OvMissed} {
+		if _, ok := GetOverride(ctx, s.St, k, occKey); ok {
+			return time.Time{}, fmt.Errorf("%w: this shutdown is skipped", ErrStepState)
+		}
+	}
+	planned := o.At
+	if v, ok := GetOverride(ctx, s.St, OvDelay, occKey); ok {
+		n, _ := strconv.Atoi(v)
+		planned = planned.Add(time.Duration(n) * time.Minute)
+	}
+	if !at.Before(planned) {
+		return time.Time{}, fmt.Errorf("%w: choose a time before the planned %s", ErrStepState, planned.In(s.Loc()).Format("15:04"))
+	}
+	if planned.Sub(at) > maxEarly {
+		return time.Time{}, fmt.Errorf("%w: a shutdown can move at most %s earlier", ErrStepState, maxEarly)
+	}
+	if err := SetOverride(ctx, s.St, OvEarly, occKey, at.Format(time.RFC3339), actor); err != nil {
+		return time.Time{}, err
+	}
+	s.Bus.Emit(ctx, events.Event{Severity: model.SevNotice, Category: "schedule.early", Actor: actor, Target: o.ScheduleID, Message: fmt.Sprintf("shutdown moved earlier to %s by %s", at.In(s.Loc()).Format("Mon 15:04"), actor)})
+	return at, nil
+}
+
+// ResetEarly returns an occurrence moved by Early to its planned time.
+func (s *Scheduler) ResetEarly(ctx context.Context, occKey, actor string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !strings.HasPrefix(occKey, "sched:") {
+		return ErrStepState
+	}
+	j, err := JobByOccurrence(ctx, s.St, occKey)
+	if err != nil {
+		return err
+	}
+	if j != nil {
+		if j.State != JobPending {
+			return fmt.Errorf("%w: the shutdown already started; use Abort", ErrStepState)
+		}
+		if full, err := LoadJob(ctx, s.St, j.ID); err == nil && full.Meta.EarlyFrom != nil {
+			if _, err := s.Ex.Restore(ctx, j.ID, actor); err != nil {
+				return err
+			}
+		}
+	}
+	if err := ClearOverride(ctx, s.St, OvEarly, occKey); err != nil {
+		return err
+	}
+	s.Bus.Emit(ctx, events.Event{Severity: model.SevNotice, Category: "schedule.early_reset", Actor: actor, Message: "occurrence " + occKey + " back to its planned time"})
+	return nil
+}
+
+// occurrence resolves a shutdown occurrence key to its schedule's occurrence.
+func (s *Scheduler) occurrence(ctx context.Context, occKey string) (Occurrence, error) {
+	rest := strings.TrimSuffix(strings.TrimPrefix(occKey, "sched:"), ":shutdown")
+	i := strings.LastIndex(rest, ":")
+	if i <= 0 {
+		return Occurrence{}, ErrStepState
+	}
+	sc, err := store.Get[model.Schedule](ctx, s.St, store.KindSchedule, rest[:i])
+	if err != nil {
+		return Occurrence{}, err
+	}
+	day, err := time.Parse("2006-01-02", rest[i+1:])
+	if err != nil || !sc.Enabled {
+		return Occurrence{}, ErrStepState
+	}
+	loc := s.Loc()
+	for _, o := range Occurrences(sc, loc, day.Add(-36*time.Hour), day.Add(36*time.Hour)) {
+		if o.Key == occKey {
+			if o.Skipped != "" {
+				return Occurrence{}, fmt.Errorf("%w: %s", ErrStepState, o.Skipped)
+			}
+			return o, nil
+		}
+	}
+	return Occurrence{}, ErrStepState
 }
 
 // NextShutdown returns the next non-skipped shutdown occurrence across schedules.
@@ -427,14 +621,22 @@ func NextShutdown(ctx context.Context, st *store.Store, loc *time.Location, now 
 			if _, missed := GetOverride(ctx, st, OvMissed, o.Key); missed {
 				continue
 			}
+			planned := o.At
+			o.Planned = &planned
+			_, o.Early = GetOverride(ctx, st, OvEarly, o.Key)
 			if j, _ := JobByOccurrence(ctx, st, o.Key); j != nil {
 				if j.State != JobPending {
 					continue
 				}
 				o.At = j.NotBefore
-			} else if v, ok := GetOverride(ctx, st, OvDelay, o.Key); ok {
-				n, _ := strconv.Atoi(v)
-				o.At = o.At.Add(time.Duration(n) * time.Minute)
+			} else {
+				if v, ok := GetOverride(ctx, st, OvDelay, o.Key); ok {
+					n, _ := strconv.Atoi(v)
+					o.At = o.At.Add(time.Duration(n) * time.Minute)
+				}
+				if t, ok := earlyOverride(ctx, st, o.Key); ok && t.Before(o.At) {
+					o.At = t
+				}
 			}
 			if o.At.Before(now) {
 				continue

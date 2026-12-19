@@ -1,0 +1,367 @@
+import SwiftUI
+
+struct HomeView: View {
+    @EnvironmentObject private var model: AppModel
+    @State private var showTime = false
+    @State private var showSettings = false
+    @State private var confirmSkip = false
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 14) {
+                    if let status = model.status {
+                        TimelineView(.periodic(from: .now, by: 1)) { t in
+                            content(status, now: t.date)
+                        }
+                    } else {
+                        RoundedRectangle(cornerRadius: 28).fill(.background.secondary).frame(height: 260)
+                            .overlay(Text(model.error ?? "Loading…").foregroundStyle(.secondary).multilineTextAlignment(.center).padding())
+                    }
+                    if let e = model.error, model.status != nil {
+                        Text(e).font(.footnote).foregroundStyle(.red).multilineTextAlignment(.center)
+                    }
+                }
+                .padding(.horizontal, 18)
+                .padding(.bottom, 24)
+            }
+            .background(Color(uiColor: .systemGroupedBackground))
+            .refreshable { await model.refresh() }
+            .navigationTitle(model.status?.routine?.name.isEmpty == false ? model.status!.routine!.name : "RackPilot")
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { liveBadge }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { showSettings = true } label: { Image(systemName: "gearshape") }.accessibilityLabel("Settings")
+                }
+            }
+            .sheet(isPresented: $showSettings) { SettingsView().environmentObject(model) }
+            .sheet(isPresented: $showTime) {
+                if let s = model.status, case let .scheduled(key, at, planned, wake, _, _) = s.hero {
+                    TimeSheet(zone: s.zone, at: at, planned: planned ?? at, wake: wake) { picked in
+                        showTime = false
+                        model.act("set", "set", key: key, at: picked, done: "Shutdown set for \(picked.clock(s.zone))")
+                    }
+                    .presentationDetents([.large])
+                }
+            }
+            .overlay(alignment: .bottom) { toast }
+        }
+    }
+
+    private var liveBadge: some View {
+        let online = model.error == nil && model.updated != nil
+        return HStack(spacing: 6) {
+            Circle().fill(online ? Color.good : .secondary).frame(width: 7, height: 7)
+            Text(online ? "Live" : model.status != nil ? "Offline" : "Connecting…").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private var toast: some View {
+        if let t = model.toast {
+            Text(t)
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 18).padding(.vertical, 12)
+                .background(.regularMaterial, in: Capsule())
+                .padding(.bottom, 12)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .task(id: t) {
+                    try? await Task.sleep(for: .seconds(2.5))
+                    withAnimation { model.toast = nil }
+                }
+        }
+    }
+
+    @ViewBuilder
+    private func content(_ status: Status, now: Date) -> some View {
+        let hero = status.hero
+        HeroCard(status: status, hero: hero, now: now)
+        if let skipped = status.skippedTonight(now: now) {
+            SkippedBanner(at: parseTime(skipped.at), zone: status.zone, busy: model.busy != nil) {
+                model.act("unskip", "unskip", key: skipped.key, done: "Tonight's shutdown is back on")
+            }
+        }
+        if case let .scheduled(key, _, planned, _, _, _) = hero {
+            controls(status, hero: hero, key: key, planned: planned)
+        }
+        Tiles(status: status)
+        LastRun(status: status)
+    }
+
+    @ViewBuilder
+    private func controls(_ status: Status, hero: Hero, key: String, planned: Date?) -> some View {
+        let zone = status.zone
+        let (early, delayed): (Bool, Bool) = {
+            guard case let .scheduled(_, at, p, _, _, _) = hero, let p else { return (false, false) }
+            return (at < p.addingTimeInterval(-30), at > p.addingTimeInterval(30))
+        }()
+        VStack(spacing: 10) {
+            HoldButton(title: model.busy == "now" ? "Starting…" : "Hold to shut down now", enabled: model.busy == nil) {
+                model.act("now", "now", key: key, done: "Shutting down in a minute")
+            }
+            HStack(spacing: 10) {
+                ActionButton(icon: "clock", title: model.busy == "set" ? "Working…" : "Change time", enabled: model.busy == nil) { showTime = true }
+                ActionButton(icon: "forward.end", title: model.busy == "skip" ? "Working…" : "Skip tonight", enabled: model.busy == nil) { confirmSkip = true }
+            }
+            if early || delayed, let planned {
+                ActionButton(icon: "clock.arrow.circlepath", title: "Back to \(planned.clock(zone))", enabled: model.busy == nil) {
+                    if early { model.act("reset", "reset", key: key, done: "Back to the usual time") }
+                    else { model.act("reset", "set", key: key, at: planned, done: "Back to the usual time") }
+                }
+                .transition(.opacity.combined(with: .scale(scale: 0.95)))
+            }
+        }
+        .confirmationDialog("Skip tonight?", isPresented: $confirmSkip, titleVisibility: .visible) {
+            Button("Skip tonight", role: .destructive) { model.act("skip", "skip", key: key, done: "Skipped tonight") }
+        } message: {
+            Text("The rack stays on tonight and the usual routine continues tomorrow.")
+        }
+    }
+}
+
+struct HeroCard: View {
+    var status: Status
+    var hero: Hero
+    var now: Date
+
+    var body: some View {
+        let zone = status.zone
+        ZStack(alignment: .topLeading) {
+            background
+            if hero.kind == "scheduled" || hero.kind == "asleep" { Stars() }
+            VStack(alignment: .leading, spacing: 6) {
+                switch hero {
+                case let .scheduled(_, at, planned, wake, warning, dryRun):
+                    Label(warning ? "Shutting down soon" : "\(at.day(zone, now: now)) the rack sleeps at", systemImage: warning ? "exclamationmark.triangle.fill" : "moon.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.75))
+                        .symbolRenderingMode(.multicolor)
+                    Text(at.clock(zone))
+                        .font(.system(size: 76, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .contentTransition(.numericText())
+                    Text("in " + human(at.timeIntervalSince(now)))
+                        .font(.title2.weight(.semibold)).monospacedDigit()
+                        .contentTransition(.numericText())
+                    HStack(spacing: 8) {
+                        if let planned, at < planned.addingTimeInterval(-30) { Chip("Early") }
+                        if let planned, at > planned.addingTimeInterval(30) { Chip("Delayed") }
+                        if let wake { Chip("Wakes \(wake.clock(zone))") }
+                        if dryRun { Chip("Dry run") }
+                    }.padding(.top, 6)
+                    if dryRun {
+                        Text("Automation is not armed, so nothing powers off.").font(.footnote).foregroundStyle(.white.opacity(0.75))
+                    }
+                case let .shuttingDown(done, total, dryRun):
+                    Text("Shutting down").font(.system(size: 40, weight: .semibold, design: .rounded))
+                    ProgressView(value: total == 0 ? 0 : Double(done), total: Double(max(total, 1))).tint(.white)
+                    Text("\(done) of \(total) steps" + (dryRun ? " · dry run" : "")).foregroundStyle(.white.opacity(0.75))
+                case let .wakingUp(done, total):
+                    Image(systemName: "sun.max.fill").font(.title2)
+                    Text("Good morning").font(.system(size: 40, weight: .semibold, design: .rounded))
+                    ProgressView(value: Double(done), total: Double(max(total, 1))).tint(.white)
+                    Text("Starting hosts · \(done) of \(total) steps").foregroundStyle(.white.opacity(0.75))
+                case let .asleep(since, wake):
+                    Image(systemName: "moon.fill").font(.title2).foregroundStyle(Color.moon)
+                    Text("Asleep").font(.system(size: 64, weight: .semibold, design: .rounded))
+                    if let wake {
+                        Text("Wakes at \(wake.clock(zone)) · in \(human(wake.timeIntervalSince(now)))").font(.headline).monospacedDigit()
+                    }
+                    if let since { Text("Off since \(since.clock(zone))").foregroundStyle(.white.opacity(0.7)) }
+                case let .needsAttention(summary):
+                    Image(systemName: "exclamationmark.triangle.fill").font(.title2)
+                    Text("Needs attention").font(.system(size: 36, weight: .semibold, design: .rounded))
+                    Text(summary).foregroundStyle(.white.opacity(0.8))
+                case .noRoutine:
+                    Text("No routine").font(.system(size: 36, weight: .semibold, design: .rounded))
+                    Text("Set up the nightly routine in RackPilot on your computer.").foregroundStyle(.white.opacity(0.8))
+                }
+            }
+            .foregroundStyle(.white)
+            .padding(24)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
+        .shadow(color: .black.opacity(0.18), radius: 16, y: 8)
+        .animation(.smooth, value: hero.kind)
+    }
+
+    @ViewBuilder private var background: some View {
+        switch hero {
+        case let .scheduled(_, _, _, _, warning, _): warning ? Sky.warning : Sky.night
+        case .shuttingDown: Sky.working
+        case .wakingUp: Sky.morning
+        case .asleep: Sky.asleep
+        case .needsAttention: Sky.trouble
+        case .noRoutine: Sky.idle
+        }
+    }
+}
+
+struct Chip: View {
+    var text: String
+    init(_ text: String) { self.text = text }
+    var body: some View {
+        Text(text).font(.caption.weight(.semibold)).padding(.horizontal, 10).padding(.vertical, 5)
+            .background(.white.opacity(0.16), in: Capsule())
+    }
+}
+
+/// Press and hold for 1.2 seconds; letting go early cancels.
+struct HoldButton: View {
+    var title: String
+    var enabled: Bool
+    var action: () -> Void
+    @State private var progress: CGFloat = 0
+    @State private var holding = false
+    @State private var fired = 0
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color.bad.opacity(enabled ? 0.16 : 0.08))
+            GeometryReader { g in
+                RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color.bad.opacity(0.9)).frame(width: g.size.width * progress)
+            }
+            Label(title, systemImage: "power")
+                .font(.headline)
+                .foregroundStyle(progress > 0.45 ? Color.white : Color.bad)
+                .frame(maxWidth: .infinity)
+        }
+        .frame(height: 64)
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .scaleEffect(1 - 0.03 * progress)
+        .contentShape(Rectangle())
+        .onLongPressGesture(minimumDuration: 1.2, maximumDistance: 40) {
+            fired += 1
+            action()
+            withAnimation(.easeOut(duration: 0.3)) { progress = 0 }
+        } onPressingChanged: { pressing in
+            guard enabled else { return }
+            holding = pressing
+            if pressing {
+                withAnimation(.linear(duration: 1.2)) { progress = 1 }
+            } else if progress < 1 {
+                withAnimation(.easeOut(duration: 0.25)) { progress = 0 }
+            }
+        }
+        .disabled(!enabled)
+        .sensoryFeedback(.impact(weight: .medium), trigger: holding) { _, new in new }
+        .sensoryFeedback(.success, trigger: fired)
+        .accessibilityLabel("Shut down now")
+        .accessibilityHint("Press and hold to confirm")
+        .accessibilityAction { action() }
+    }
+}
+
+struct ActionButton: View {
+    var icon: String
+    var title: String
+    var enabled: Bool
+    var action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            Label(title, systemImage: icon).font(.headline).frame(maxWidth: .infinity, minHeight: 56)
+        }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.roundedRectangle(radius: 18))
+        .tint(.accentColor)
+        .disabled(!enabled)
+    }
+}
+
+struct SkippedBanner: View {
+    var at: Date?
+    var zone: TimeZone
+    var busy: Bool
+    var undo: () -> Void
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "forward.end.fill").foregroundStyle(.tint)
+            VStack(alignment: .leading) {
+                Text("Skipped tonight").font(.subheadline.weight(.semibold))
+                Text("The \(at?.clock(zone) ?? "") shutdown won't run.").font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("Undo", systemImage: "arrow.uturn.backward", action: undo).disabled(busy)
+        }
+        .padding(16)
+        .background(.background, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+}
+
+struct Tile<Content: View>: View {
+    var icon: String
+    var title: String
+    @ViewBuilder var content: Content
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label(title, systemImage: icon).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+            content
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(.background, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+    }
+}
+
+struct Tiles: View {
+    var status: Status
+    var body: some View {
+        HStack(spacing: 10) {
+            Tile(icon: "server.rack", title: "Hosts") {
+                if (status.hosts ?? []).isEmpty { Text("—").font(.title2) }
+                ForEach(status.hosts ?? []) { h in
+                    HStack(spacing: 8) {
+                        Circle().fill(stateColor(h.state)).frame(width: 8, height: 8)
+                        Text(h.name).lineLimit(1)
+                        Spacer(minLength: 4)
+                        Text(h.state).font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            Tile(icon: "shippingbox", title: "Guests") {
+                Text("\(status.guests?.running ?? 0)").font(.system(.title, design: .rounded).weight(.semibold)).monospacedDigit().contentTransition(.numericText())
+                Text("of \(status.guests?.total ?? 0) running").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        if let u = status.ups {
+            Tile(icon: "minus.plus.batteryblock", title: (u.name ?? "").isEmpty ? "UPS" : u.name!) {
+                HStack(alignment: .bottom, spacing: 18) {
+                    stat(u.charge.map { "\(Int($0.rounded()))%" } ?? "—", "charge")
+                    stat(u.loadW.map { "\(Int($0.rounded())) W" } ?? u.loadPct.map { "\(Int($0.rounded()))%" } ?? "—", "load")
+                    stat(u.runtimeS.map { human($0) } ?? "—", "runtime")
+                }
+                let (text, color): (String, Color) = (u.stale ?? false) ? ("No recent reading", .warn)
+                    : (u.onBattery ?? false) ? ((u.lowBattery ?? false) ? "On battery · low" : "On battery", .bad)
+                    : (u.online ?? false) ? ("On mains power", .good) : ("Unknown", .warn)
+                HStack(spacing: 8) {
+                    Circle().fill(color).frame(width: 8, height: 8)
+                    Text(text).font(.caption).foregroundStyle(.secondary)
+                }.padding(.top, 4)
+            }
+        }
+    }
+
+    private func stat(_ value: String, _ label: String) -> some View {
+        VStack(alignment: .leading) {
+            Text(value).font(.title3.weight(.semibold)).monospacedDigit()
+            Text(label).font(.caption2).foregroundStyle(.secondary)
+        }
+    }
+}
+
+struct LastRun: View {
+    var status: Status
+    var body: some View {
+        if let last = status.last {
+            let zone = status.zone
+            Tile(icon: "clock.arrow.circlepath", title: "Last run") {
+                HStack(spacing: 8) {
+                    Circle().fill(last.state == "completed" ? Color.good : last.state == "cancelled" ? .secondary : .bad).frame(width: 8, height: 8)
+                    Text("\(last.kind.capitalized) \(last.state)" + (parseTime(last.finishedAt).map { " · \($0.day(zone).lowercased()) \($0.clock(zone))" } ?? "") + ((last.dryRun ?? false) ? " · dry run" : ""))
+                }
+                if let s = last.summary, !s.isEmpty { Text(s).font(.caption).foregroundStyle(.secondary) }
+            }
+        }
+    }
+}

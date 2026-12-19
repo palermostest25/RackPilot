@@ -61,6 +61,11 @@ var migrations = []string{
 	CREATE TABLE domain_state (domain_id TEXT PRIMARY KEY, state TEXT NOT NULL, data TEXT NOT NULL, updated_at INTEGER NOT NULL);
 	CREATE TABLE overrides (key TEXT PRIMARY KEY, kind TEXT NOT NULL, value TEXT NOT NULL, created_by TEXT NOT NULL, created_at INTEGER NOT NULL);
 	CREATE TABLE energy_daily (scope TEXT NOT NULL, day TEXT NOT NULL, kind TEXT NOT NULL, kwh REAL NOT NULL, cost REAL NOT NULL, PRIMARY KEY(scope,day,kind));`,
+	// Paired phone apps: one-time pairing codes and hashed device tokens.
+	`CREATE TABLE pair_codes (hash TEXT PRIMARY KEY, created_by TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, used_at INTEGER NOT NULL DEFAULT 0);
+	CREATE TABLE devices (
+		id TEXT PRIMARY KEY, name TEXT NOT NULL, platform TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE,
+		created_by TEXT NOT NULL, created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL DEFAULT 0);`,
 }
 
 // SchemaVersion is the highest migration this binary understands.

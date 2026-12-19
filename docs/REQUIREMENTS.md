@@ -145,6 +145,9 @@ Hardware status refers to end-to-end power operations. A read-only connection ch
 | Delivery history, failure alert, fallback channel | same | `TestFailedDeliveryIsRecordedAndAlerted` | tested |
 | Phone actions: single-use, hashed, expiring, scoped, no cookies or CORS, nothing dangerous | `internal/insights/actions.go` | `TestPhoneActionTokensAreSingleUseAndExpire` | tested |
 | Gotify, Telegram, Discord | — | — | unsupported: optional in the spec. Use the signed webhook |
+| Phone app pairing: one-time 10-minute QR code, hashed bearer token, certificate pin, revocation, no cookies | `internal/server/mobile.go`, `web/src/Phones.tsx` | `TestPhonePairingAndRevocation` | tested |
+| Phone app: shut down early or now, change time, delay, skip and undo, back to the usual time, keeping the morning start | `internal/engine/schedule.go` (`Early`, `ResetEarly`, `Unskip`), `internal/server/mobile.go` | `TestEarly*`, `TestUnskipOnlyBeforeWarning`, `TestPhoneMovesTonightsShutdown` | tested |
+| iPhone app (SwiftUI) and Android app (Compose): status, controls, local alert before shutdown with Delay and Skip, background refresh, results | `mobile/ios`, `mobile/android` | XCTest on the simulator, JVM unit, TLS pin and screenshot tests in CI | tested, **hw** |
 
 ## Energy (§13)
 

@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Plus } from "lucide-react";
 import { type Props } from "./shared";
 import { Outlet } from "./Power";
+import { Phones } from "./Phones";
 
 export default function Simple(p: Props) {
   const { data, refresh } = p;
@@ -136,6 +137,9 @@ export default function Simple(p: Props) {
             <a href="#ups">Add your UPS and its power group first →</a>
           )}
         </section>
+      )}
+      {["owner", "admin"].includes(data.user.role) && (
+        <Phones data={data} refresh={refresh} />
       )}
     </div>
   );

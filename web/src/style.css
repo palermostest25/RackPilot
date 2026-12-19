@@ -120,3 +120,7 @@ dialog::backdrop{background:#091a2cb0}
 .simpleWidth .item{padding-block:10px}
 .simpleWidth .card{gap:14px}
 @media(max-width:760px){.timePair{grid-template-columns:repeat(2,minmax(0,1fr));padding:10px;gap:8px}.timePair input{font-size:1.1rem;padding:6px}.timePair label span{font-size:.84rem}.topbar .viewTabs{order:3;flex:1 0 100%}.viewTabs button{flex:1}.timePair svg{display:none}}
+.phones h2{display:flex;align-items:center;gap:8px}
+.pair{display:flex;gap:20px;align-items:center;flex-wrap:wrap}
+.pair img{border-radius:12px;background:#fff;padding:8px;border:1px solid var(--line);image-rendering:pixelated}
+.pairCode{font-size:1.6rem;letter-spacing:.12em;font-weight:650}

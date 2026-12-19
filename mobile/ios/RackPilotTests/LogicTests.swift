@@ -1,0 +1,46 @@
+import XCTest
+@testable import RackPilot
+
+final class LogicTests: XCTestCase {
+    let perth = TimeZone(identifier: "Australia/Perth")!
+
+    func testParsesPairingLinks() {
+        let pin = String(repeating: "a", count: 64)
+        let l = PairLink.parse("rackpilot://pair?c=ABCD-EFGH&p=\(pin)&u=https%3A%2F%2F192.0.2.10%3A8787")
+        XCTAssertEqual(l, PairLink(url: "https://192.0.2.10:8787", code: "ABCD-EFGH", pin: pin))
+        XCTAssertNil(PairLink.parse("https://example.invalid/pair?u=x&c=y"))
+        XCTAssertNil(PairLink.parse("rackpilot://pair?u=javascript%3Aalert(1)&c=y"))
+        XCTAssertNil(PairLink.parse("rackpilot://pair?u=https%3A%2F%2Fa&c=y&p=short")?.pin)
+    }
+
+    func testParsesGoTimes() {
+        XCTAssertEqual(parseTime("2026-12-19T21:30:00.123456789+08:00"), parseTime("2026-12-19T13:30:00Z"))
+        XCTAssertNil(parseTime("0001-01-01T00:00:00Z"))
+    }
+
+    private func status(_ s: String) throws -> Status { try Status.decode(Data(s.utf8)) }
+
+    func testHeroFollowsTheNight() throws {
+        let base = #""timezone":"Australia/Perth","armed":true,"routine":{"name":"Night","armed":true,"next":{"key":"k","at":"2026-12-19T21:30:00+08:00","planned":"2026-12-19T23:00:00+08:00","wake_at":"2026-12-20T06:00:00+08:00"}}"#
+        guard case let .scheduled(_, at, planned, wake, warning, dry) = try status("{\(base)}").hero else { return XCTFail() }
+        XCTAssertEqual(at.clock(perth), "21:30")
+        XCTAssertEqual(planned?.clock(perth), "23:00")
+        XCTAssertEqual(wake?.clock(perth), "06:00")
+        XCTAssertFalse(warning || dry)
+        XCTAssertEqual(try status(#"{\#(base),"job":{"id":"j","key":"k","kind":"shutdown","state":"pending"}}"#).hero.kind, "warning")
+        XCTAssertEqual(try status(#"{\#(base),"job":{"id":"j","kind":"shutdown","state":"running","total":4,"done":1}}"#).hero.kind, "running")
+        XCTAssertEqual(try status(#"{\#(base),"asleep":{"since":"2026-12-19T23:05:00+08:00"}}"#).hero.kind, "asleep")
+        XCTAssertEqual(try status(#"{"routine":{}}"#).hero, .noRoutine)
+        // A cached status survives a round trip through storage.
+        let s = try status(#"{\#(base),"ups":{"runtime_s":2460,"load_w":231}}"#)
+        XCTAssertEqual(try Status.decode(s.encoded()!), s)
+    }
+
+    func testTimes() {
+        let now = parseTime("2026-12-19T13:00:00Z")! // 21:00 Perth
+        XCTAssertEqual(nextAt(hour: 21, minute: 30, zone: perth, now: now), parseTime("2026-12-19T13:30:00Z"))
+        XCTAssertEqual(nextAt(hour: 1, minute: 0, zone: perth, now: now), parseTime("2026-12-19T17:00:00Z"))
+        XCTAssertEqual(human(112 * 60), "1 h 52 min")
+        XCTAssertEqual(human(20), "under a minute")
+    }
+}

@@ -1,0 +1,62 @@
+name: RackPilot
+options:
+  bundleIdPrefix: io.github.palermostest25
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    SWIFT_STRICT_CONCURRENCY: minimal
+    MARKETING_VERSION: "$(RACKPILOT_VERSION)"
+    CURRENT_PROJECT_VERSION: "$(RACKPILOT_BUILD)"
+    RACKPILOT_VERSION: "0.0.0"
+    RACKPILOT_BUILD: "1"
+targets:
+  RackPilot:
+    type: application
+    platform: iOS
+    sources: [RackPilot]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.palermostest25.rackpilot
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_STYLE: Automatic
+    info:
+      path: RackPilot/Info.plist
+      properties:
+        CFBundleDisplayName: RackPilot
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        UILaunchScreen: {}
+        UIApplicationSupportsIndirectInputEvents: true
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        NSCameraUsageDescription: Scan the pairing QR code shown by RackPilot.
+        NSLocalNetworkUsageDescription: RackPilot runs on your home network. The app talks to it to show and change tonight's shutdown.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        CFBundleURLTypes:
+          - CFBundleURLName: io.github.palermostest25.rackpilot.pair
+            CFBundleURLSchemes: [rackpilot]
+        UIBackgroundModes: [fetch]
+        BGTaskSchedulerPermittedIdentifiers: [io.github.palermostest25.rackpilot.refresh]
+  RackPilotTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [RackPilotTests]
+    dependencies:
+      - target: RackPilot
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.palermostest25.rackpilot.tests
+schemes:
+  RackPilot:
+    build:
+      targets:
+        RackPilot: all
+        RackPilotTests: [test]
+    test:
+      targets: [RackPilotTests]

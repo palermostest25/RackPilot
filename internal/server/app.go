@@ -55,6 +55,8 @@ type App struct {
 	cancel                    context.CancelFunc
 	latest                    atomic.Value
 	stopped                   atomic.Bool
+	directCert                []byte
+	pairs                     pairLimit
 }
 
 func New(parent context.Context, st *store.Store, v *secrets.Vault, opt Options) (*App, error) {
@@ -62,7 +64,7 @@ func New(parent context.Context, st *store.Store, v *secrets.Vault, opt Options)
 	if err != nil {
 		return nil, err
 	}
-	a := &App{st: st, vault: v, cfg: cfg, bus: events.New(st), demo: opt.Demo, demoCSRF: token(), version: opt.Version, origin: opt.Origin, mux: http.NewServeMux(), backupSlot: make(chan struct{}, 1)}
+	a := &App{st: st, vault: v, cfg: cfg, bus: events.New(st), demo: opt.Demo, demoCSRF: token(), version: opt.Version, origin: opt.Origin, mux: http.NewServeMux(), backupSlot: make(chan struct{}, 1), directCert: opt.DirectCert}
 	reg := adapters.NewRegistry()
 	if opt.Demo {
 		a.world = sim.NewWorld()
@@ -114,6 +116,7 @@ func New(parent context.Context, st *store.Store, v *secrets.Vault, opt Options)
 	}
 	a.insights = insights.New(st, v, a.bus, cfg, a.sc, opt.Demo)
 	a.insights.Register(a.mux)
+	a.registerMobile()
 	ctx, cancel := context.WithCancel(parent)
 	a.cancel = cancel
 	if err = ex.Start(ctx, a.sc.CatchUp()); err != nil {

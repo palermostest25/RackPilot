@@ -1,0 +1,110 @@
+package io.github.palermostest25.rackpilot
+
+import io.github.palermostest25.rackpilot.ui.nextAt
+import kotlinx.coroutines.runBlocking
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import okhttp3.tls.HandshakeCertificates
+import okhttp3.tls.HeldCertificate
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+import java.time.Duration
+import java.time.Instant
+import java.time.LocalTime
+import java.time.ZoneId
+
+class LogicTest {
+    private val perth = ZoneId.of("Australia/Perth")
+
+    @Test
+    fun parsesPairingLinks() {
+        val pin = "a".repeat(64)
+        val l = PairLink.parse("rackpilot://pair?c=ABCD-EFGH&p=$pin&u=https%3A%2F%2F192.0.2.10%3A8787")!!
+        assertEquals("https://192.0.2.10:8787", l.url)
+        assertEquals("ABCD-EFGH", l.code)
+        assertEquals(pin, l.pin)
+        assertNull(PairLink.parse("https://example.invalid/pair?u=x&c=y"))
+        assertNull(PairLink.parse("rackpilot://pair?u=javascript%3Aalert(1)&c=y"))
+        assertNull(PairLink.parse("rackpilot://pair?u=https%3A%2F%2Fa&c=y&p=short")?.pin)
+    }
+
+    private fun status(body: String) = json.decodeFromString<Status>(body)
+
+    @Test
+    fun heroFollowsTheNight() {
+        val base = """"timezone":"Australia/Perth","armed":true,"routine":{"name":"Night","armed":true,"next":{"key":"sched:n:2026-12-19:shutdown","at":"2026-12-19T21:30:00+08:00","planned":"2026-12-19T23:00:00+08:00","wake_at":"2026-12-20T06:00:00+08:00"}}"""
+        val now = Instant.parse("2026-12-19T12:00:00Z")
+        val h = status("{$base}").hero(now) as Hero.Scheduled
+        assertTrue(h.early && !h.delayed && !h.warning && !h.dryRun)
+        assertEquals("21:30", h.at.clock(perth))
+        val warn = status("""{$base,"job":{"id":"j","key":"sched:n:2026-12-19:shutdown","kind":"shutdown","state":"pending","not_before":"2026-12-19T21:30:00.123456789+08:00"}}""").hero(now)
+        assertTrue((warn as Hero.Scheduled).warning)
+        assertTrue(status("""{$base,"job":{"id":"j","kind":"shutdown","state":"running","total":4,"done":1}}""").hero(now) is Hero.ShuttingDown)
+        assertTrue(status("""{$base,"asleep":{"since":"2026-12-19T23:05:00+08:00","wake_at":"2026-12-20T06:00:00+08:00"}}""").hero(now) is Hero.Asleep)
+        assertTrue(status("""{"routine":{}}""").hero(now) is Hero.NoRoutine)
+        val unarmed = status("{" + base.replace("\"armed\":true,\"routine\"", "\"armed\":false,\"routine\"") + "}").hero(now) as Hero.Scheduled
+        assertTrue(unarmed.dryRun)
+    }
+
+    @Test
+    fun timesAndDurations() {
+        val now = Instant.parse("2026-12-19T13:00:00Z") // 21:00 Perth
+        assertEquals(Instant.parse("2026-12-19T13:30:00Z"), nextAt(LocalTime.of(21, 30), perth, now))
+        assertEquals(Instant.parse("2026-12-19T17:00:00Z"), nextAt(LocalTime.of(1, 0), perth, now))
+        assertEquals("1 h 52 min", Duration.ofMinutes(112).human())
+        assertEquals("under a minute", Duration.ofSeconds(20).human())
+        assertNull(instant("0001-01-01T00:00:00Z"))
+    }
+
+    @Test
+    fun talksToTheApi() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse.Builder().body("""{"token":"rpm_x","id":"phone_1","name":"Pixel"}""").build())
+            server.enqueue(MockResponse.Builder().code(401).body("""{"error":"This phone is no longer paired"}""").build())
+            server.start()
+            val base = server.url("/").toString().trimEnd('/')
+            assertEquals("rpm_x", Api(base, null, null).pair("ABCD-EFGH", "Pixel"))
+            val req = server.takeRequest()
+            assertEquals("/api/v1/mobile/pair", req.url.encodedPath)
+            assertTrue(req.body!!.utf8().contains("\"platform\":\"android\""))
+            try {
+                Api(base, "rpm_x", null).status()
+                fail("expected 401")
+            } catch (e: ApiException) {
+                assertTrue(e.unauthorized)
+                assertEquals("This phone is no longer paired", e.message)
+            }
+            assertEquals("Bearer rpm_x", server.takeRequest().headers["Authorization"])
+        }
+    }
+
+    @Test
+    fun pinsTheControllerCertificate() = runBlocking {
+        val cert = HeldCertificate.Builder().addSubjectAlternativeName("192.0.2.1").build()
+        val tls = HandshakeCertificates.Builder().heldCertificate(cert).build()
+        MockWebServer().use { server ->
+            server.useHttps(tls.sslSocketFactory())
+            repeat(2) { server.enqueue(MockResponse.Builder().body("""{"routine":{}}""").build()) }
+            server.start()
+            val base = server.url("/").toString().trimEnd('/')
+            val pin = sha256(cert.certificate.encoded)
+            // Self-signed, wrong host name: accepted only through the pin.
+            assertTrue(Api(base, "rpm_x", pin).status().hero() is Hero.NoRoutine)
+            assertEquals(pin, Api.presentedPin(base))
+            try {
+                Api(base, "rpm_x", "0".repeat(64)).status()
+                fail("wrong pin accepted")
+            } catch (e: ApiException) {
+                assertTrue(e.message!!.contains("certificate"))
+            }
+            try {
+                Api(base, "rpm_x", null).status()
+                fail("untrusted certificate accepted without a pin")
+            } catch (_: ApiException) {
+            }
+        }
+    }
+}
