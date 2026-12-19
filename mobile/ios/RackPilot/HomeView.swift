@@ -10,6 +10,7 @@ struct HomeView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 14) {
+                    liveBadge.frame(maxWidth: .infinity, alignment: .leading).padding(.top, -6)
                     if let status = model.status {
                         TimelineView(.periodic(from: .now, by: 1)) { t in
                             content(status, now: t.date)
@@ -29,7 +30,6 @@ struct HomeView: View {
             .refreshable { await model.refresh() }
             .navigationTitle(model.status?.routine?.name.isEmpty == false ? model.status!.routine!.name : "RackPilot")
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) { liveBadge }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { showSettings = true } label: { Image(systemName: "gearshape") }.accessibilityLabel("Settings")
                 }
@@ -52,7 +52,8 @@ struct HomeView: View {
         let online = model.error == nil && model.updated != nil
         return HStack(spacing: 6) {
             Circle().fill(online ? Color.good : .secondary).frame(width: 7, height: 7)
-            Text(online ? "Live" : model.status != nil ? "Offline" : "Connecting…").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            Text(online ? "Live" + (model.status?.version.map { " · \($0)" } ?? "") : model.status != nil ? "Offline · last known state" : "Connecting…")
+                .font(.caption.weight(.medium)).foregroundStyle(.secondary)
         }
     }
 
@@ -131,10 +132,11 @@ struct HeroCard: View {
             VStack(alignment: .leading, spacing: 6) {
                 switch hero {
                 case let .scheduled(_, at, planned, wake, warning, dryRun):
-                    Label(warning ? "Shutting down soon" : "\(at.day(zone, now: now)) the rack sleeps at", systemImage: warning ? "exclamationmark.triangle.fill" : "moon.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.75))
-                        .symbolRenderingMode(.multicolor)
+                    HStack(spacing: 8) {
+                        Image(systemName: warning ? "exclamationmark.triangle.fill" : "moon.fill").foregroundStyle(warning ? Color.white : Color.moon)
+                        Text(warning ? "Shutting down soon" : "\(at.day(zone, now: now)) the rack sleeps at").foregroundStyle(.white.opacity(0.75))
+                    }
+                    .font(.subheadline.weight(.semibold))
                     Text(at.clock(zone))
                         .font(.system(size: 76, weight: .semibold, design: .rounded))
                         .monospacedDigit()
