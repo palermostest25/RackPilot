@@ -96,17 +96,8 @@ func (e *Executor) preflight(ctx context.Context, j *Job, inv *Inventory, s *Ste
 		if j.Priority != PrioManual && sys.RestorePolicy == "never" {
 			return errors.New("automatic restore disabled")
 		}
-		if !j.DryRun {
-			for _, id := range append(slices.Clone(sys.DependsOn), sys.ParentID) {
-				if id == "" || dependsOn(j, s, id) {
-					continue
-				}
-				dep, ok := inv.Systems[id]
-				if !ok || !e.goalMet(ctx, dep, e.Obs.Observe(ctx, inv, dep), model.StateOn, cfg) {
-					return fmt.Errorf("dependency %s is not ready", id)
-				}
-			}
-		}
+		// Startup never requires another system to be ready: ordering is
+		// handled by the plan, and every system is started on its own merit.
 	} else {
 		return errors.New("unknown action")
 	}
@@ -134,6 +125,9 @@ func (e *Executor) claim(ctx context.Context, j *Job, s *Step) bool {
 		return false
 	}
 	for _, idx := range saved.Depends {
+		if current.Kind == "startup" {
+			break // ordering only, enforced by the executor loop
+		}
 		if inv != nil && idx >= 0 && idx < len(current.Steps) {
 			until := graceUntil(inv, current, &saved, &current.Steps[idx])
 			if !until.IsZero() && !e.Now().Before(until) {

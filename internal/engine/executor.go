@@ -39,6 +39,7 @@ type Config struct {
 	EvidenceMaxAge      time.Duration
 	SilentAfterAck      time.Duration // agent-only systems: silence after ack
 	StartFallbackAfter  time.Duration
+	GuestBootGrace      time.Duration // startup: let the hypervisor start its own guests first; 0 = never start guests
 	ReadinessTimeout    time.Duration
 	MaxParallel         int
 	ContinueIndependent bool
@@ -78,7 +79,7 @@ func NewExecutor(st *store.Store, bus *events.Bus, reg *adapters.Registry, obs *
 	return &Executor{St: st, Bus: bus, Reg: reg, Obs: obs, Now: time.Now, running: map[string]context.CancelFunc{}, wake: map[string]chan struct{}{},
 		Armed: func() bool { return false },
 		Cfg: func() Config {
-			return Config{PollInterval: 5 * time.Second, EvidenceMaxAge: 60 * time.Second, SilentAfterAck: 30 * time.Second, StartFallbackAfter: 180 * time.Second, ReadinessTimeout: 600 * time.Second, MaxParallel: 4, ContinueIndependent: true}
+			return Config{PollInterval: 5 * time.Second, EvidenceMaxAge: 60 * time.Second, SilentAfterAck: 30 * time.Second, StartFallbackAfter: 180 * time.Second, GuestBootGrace: 5 * time.Minute, ReadinessTimeout: 600 * time.Second, MaxParallel: 4, ContinueIndependent: true}
 		}}
 }
 
@@ -465,6 +466,16 @@ func (e *Executor) tick(ctx context.Context, j *Job, inv *Inventory, cfg Config,
 					}
 					continue // issueOutlet independently checks all feeds before switching
 				}
+				if j.Kind == "startup" {
+					// Starting is best effort and ordered, never gated: wait
+					// only while the earlier system is still being started. A
+					// blocked, failed, skipped or unknown one never holds the
+					// rest back, and an operator "Start now" waits for nothing.
+					if !s.Override && startInProgress(ds) {
+						ready = false
+					}
+					continue
+				}
 				if !ds.Succeeded() || (ds.State == StepSimulated && !j.DryRun) {
 					ready = false
 					if ds.Terminal() || ds.State == StepUnknown {
@@ -500,6 +511,18 @@ func (e *Executor) tick(ctx context.Context, j *Job, inv *Inventory, cfg Config,
 			e.reconcileUnknown(ctx, j, inv, s, cfg)
 		}
 	}
+}
+
+const guestWaitDetail = "waiting for Proxmox to start it on boot"
+
+// startInProgress reports whether an earlier startup step may still change
+// by itself (pending, sent, or being sent).
+func startInProgress(s *Step) bool {
+	switch s.State {
+	case StepPending, StepIssuing, StepIssued:
+		return true
+	}
+	return false
 }
 
 func (e *Executor) methods(s model.System, action Action) []model.Method {
@@ -561,6 +584,20 @@ func (e *Executor) issue(ctx context.Context, j *Job, inv *Inventory, s *Step, c
 		e.emitStep(ctx, j, s, model.SevInfo, "step.noop", fmt.Sprintf("%s already %s: no action sent", sys.Name, want))
 		return
 	}
+	// Proxmox starts its own "start at boot" guests, in its own order and with
+	// its own delays. Give it time before sending anything for a guest.
+	if s.Action == ActStart && sys.Kind == model.KindGuest && !j.DryRun && !s.Override && !s.Waited {
+		now := e.Now().UTC()
+		wait := cfg.GuestBootGrace
+		if wait <= 0 {
+			wait, s.Waited = time.Duration(s.TimeoutSec)*time.Second, true // watch only, never start it
+		}
+		s.State, s.Op = StepIssued, adapters.OpRef{Noop: true, NoRetry: true, Detail: guestWaitDetail}
+		s.IssuedAt, s.Deadline = now, now.Add(wait)
+		s.LastError = guestWaitDetail
+		_ = SaveStep(ctx, e.St, *s)
+		return
+	}
 	methods := e.methods(sys, s.Action)
 	if s.MethodIdx < 0 {
 		s.State = StepBlocked
@@ -599,7 +636,11 @@ func (e *Executor) issue(ctx context.Context, j *Job, inv *Inventory, s *Step, c
 		}
 		t := TargetFor(inv, sys, m, e.Obs.Secret)
 		if m.Type == model.MRelay {
-			if err := e.authorizeRelay(ctx, inv, j, s, obs); err != nil {
+			if err := e.authorizeRelay(ctx, inv, j, s, obs); errors.Is(err, errRelayWait) {
+				s.State, s.LastError, s.Deadline = StepPending, err.Error(), e.Now().Add(15*time.Second).UTC()
+				_ = SaveStep(ctx, e.St, *s)
+				return
+			} else if err != nil {
 				s.State, s.LastError = StepBlocked, err.Error()
 				_ = SaveStep(ctx, e.St, *s)
 				e.emitStep(ctx, j, s, model.SevWarning, "step.blocked", sys.Name+": "+s.LastError)
@@ -796,6 +837,13 @@ func (e *Executor) verify(ctx context.Context, j *Job, inv *Inventory, s *Step, 
 	}
 	if s.Action == ActShutdown {
 		e.handleShutdownTimeout(ctx, j, sys, s, obs, fmt.Sprintf("still %s after %ds", obs.State, s.TimeoutSec))
+		return
+	}
+	if s.Op.Noop && s.Op.Detail == guestWaitDetail && !s.Waited {
+		s.Waited, s.State, s.Op, s.Deadline = true, StepPending, adapters.OpRef{}, time.Time{}
+		s.LastError = "Proxmox did not start it by itself in time; sending a start request"
+		_ = SaveStep(ctx, e.St, *s)
+		e.emitStep(ctx, j, s, model.SevNotice, "step.start_guest", sys.Name+": "+s.LastError)
 		return
 	}
 	// Startup deadline: fall back to the next start method only when the
@@ -1245,10 +1293,38 @@ func (e *Executor) Retry(ctx context.Context, jobID string, idx int, actor strin
 			return "", fmt.Errorf("%w: this step waits on another step; fix that one first", ErrStepState)
 		}
 		s.State, s.LastError, s.BlockedBy, s.Deadline = StepPending, "", "", time.Time{}
+		if s.Action == ActStart {
+			s.Waited = true // an operator retry means now, not another grace period
+		}
 		if s.Attempts >= s.MaxAttempts {
 			s.MaxAttempts = s.Attempts + 1
 		}
 		return fmt.Sprintf("operator retry of %s %s (graceful)", s.Action, s.Name), nil
+	})
+}
+
+// StartNow lets the operator start one system immediately. Ordering and every
+// other system are ignored. A relay press still refuses a machine that is
+// answering, and a request that may already have been sent is never repeated.
+func (e *Executor) StartNow(ctx context.Context, jobID string, idx int, actor string) error {
+	return e.mutateStep(ctx, jobID, idx, actor, func(j *Job, s *Step) (string, error) {
+		if j.Kind != "startup" || s.Action != ActStart {
+			return "", ErrStepState
+		}
+		switch s.State {
+		case StepPending, StepBlocked, StepFailed, StepUnknown, StepManual, StepIssued:
+		default:
+			return "", ErrStepState
+		}
+		if s.State == StepIssued && !s.Op.Noop {
+			return "", fmt.Errorf("%w: a start request was already sent; wait for it or recheck", ErrStepState)
+		}
+		s.State, s.Override, s.Waited, s.BlockedBy, s.LastError, s.Deadline = StepPending, true, true, "", "", time.Time{}
+		s.Op = adapters.OpRef{}
+		if s.Attempts >= s.MaxAttempts {
+			s.MaxAttempts = s.Attempts + 1
+		}
+		return fmt.Sprintf("%s chose to start %s now", actor, s.Name), nil
 	})
 }
 

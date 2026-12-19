@@ -220,7 +220,22 @@ func TestSchedulerStartupRestoresOnlyWhatItStopped(t *testing.T) {
 	if up == nil {
 		t.Fatal("no startup job")
 	}
+	// The guest only gets a start request after Proxmox had its grace period.
+	stop := make(chan struct{})
+	go func() {
+		at := time.Date(2026, 12, 18, 7, 0, 30, 0, perth)
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(5 * time.Millisecond):
+				at = at.Add(time.Second)
+				setNow(at)
+			}
+		}
+	}()
 	up = r.waitJob(up.ID, JobCompleted, JobFailed, JobBlocked)
+	close(stop)
 	for _, st := range up.Steps {
 		if st.SystemID == "vm2" {
 			t.Fatal("vm2 was off before the shutdown and must stay off")

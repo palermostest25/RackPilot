@@ -85,6 +85,13 @@ func TestTrialRestore(t *testing.T) {
 				if down.State != JobFailed {
 					t.Fatal("should have stopped")
 				}
+				for i := 0; i < 400; i++ {
+					if j, _ := LoadJob(ctx, r.st, up.ID); j.State == JobCompleted {
+						break
+					}
+					off.Add(int64(time.Second))
+					time.Sleep(5 * time.Millisecond)
+				}
 				r.waitJob(up.ID, JobCompleted)
 				if !slices.Contains(r.world.CallLog(), "proxmox_guest start vm1") || slices.Contains(r.world.CallLog(), "proxmox_node shutdown pve1") {
 					t.Fatal(r.world.CallLog())

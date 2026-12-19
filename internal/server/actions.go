@@ -71,6 +71,8 @@ func (a *App) action(r *http.Request, p string, u user) (any, error) {
 			return nil, a.ex.Retry(ctx, x.ID, x.Idx, u.Username)
 		case "recheck":
 			return nil, a.ex.Recheck(ctx, x.ID, x.Idx, u.Username)
+		case "start_now":
+			return nil, a.ex.StartNow(ctx, x.ID, x.Idx, u.Username)
 		case "skip":
 			return nil, a.sc.Skip(ctx, j.OccurrenceKey, u.Username)
 		case "delay":

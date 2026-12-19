@@ -52,6 +52,7 @@ type rig struct {
 	ex      *Executor
 	outlets *fakeOutlets
 	armed   bool
+	grace   time.Duration // GuestBootGrace; 0 = never start guests
 }
 
 func newRig(t *testing.T) *rig {
@@ -67,11 +68,11 @@ func newRig(t *testing.T) *rig {
 	bus := events.New(st)
 	obs := &Observer{Reg: reg}
 	ex := NewExecutor(st, bus, reg, obs)
-	r := &rig{t: t, st: st, world: w, ex: ex, outlets: &fakeOutlets{state: map[string]string{}}}
+	r := &rig{t: t, st: st, world: w, ex: ex, outlets: &fakeOutlets{state: map[string]string{}}, grace: time.Millisecond}
 	ex.Outlets = r.outlets
 	ex.Armed = func() bool { return r.armed }
 	ex.Cfg = func() Config {
-		return Config{PollInterval: 10 * time.Millisecond, EvidenceMaxAge: time.Minute, SilentAfterAck: 30 * time.Millisecond, StartFallbackAfter: time.Second, ReadinessTimeout: time.Second, MaxParallel: 4, ContinueIndependent: true}
+		return Config{PollInterval: 10 * time.Millisecond, EvidenceMaxAge: time.Minute, SilentAfterAck: 30 * time.Millisecond, StartFallbackAfter: time.Second, GuestBootGrace: r.grace, ReadinessTimeout: time.Second, MaxParallel: 4, ContinueIndependent: true}
 	}
 	t.Cleanup(ex.Stop)
 	return r

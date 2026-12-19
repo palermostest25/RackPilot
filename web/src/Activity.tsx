@@ -27,7 +27,7 @@ export function Events({items}:{items:any[]}){return <div>{items.map((e:any)=><d
 function Job({data,refresh,j}:Props&{j:any}){
  const [minutes,set]=useState(30)
  const active=['pending','running','blocked'].includes(j.state),can=operator(data)&&j.priority<100&&active
- function command(action:string,label:string,idx?:number){return <Action className="small" disabled={action==='delay'&&!(minutes>0)} question={action==='recheck'?undefined:label+'? '+(action==='skip'?'This skips the scheduled occurrence. Review the paired startup.':action==='retry'?'This may issue another power command. Check actual state first.':'Already issued commands cannot be undone.')} run={async()=>{await api('job',{id:j.id,action,idx,minutes:action==='delay'?minutes:undefined});refresh();notify('Request accepted')}}>{label}</Action>}
+ function command(action:string,label:string,idx?:number){return <Action className="small" disabled={action==='delay'&&!(minutes>0)} question={action==='recheck'?undefined:label+'? '+(action==='start_now'?'This starts it immediately, ignoring order and anything else still starting. A power-button relay is only pressed while the system is not answering.':action==='skip'?'This skips the scheduled occurrence. Review the paired startup.':action==='retry'?'This may issue another power command. Check actual state first.':'Already issued commands cannot be undone.')} run={async()=>{await api('job',{id:j.id,action,idx,minutes:action==='delay'?minutes:undefined});refresh();notify('Request accepted')}}>{label}</Action>}
  return <details className="card" open={active}><summary><span className="row"><Badge value={j.state}/>{j.kind}{j.dry_run?' · dry run':''} <small>{when(j.created_at)} · {j.reason}</small></span></summary>
  <div className="stack"><small>{j.id} · {j.requested_by} · policy {j.policy_version}</small>{j.summary}
  {j.state==='pending'&&<p>Scheduled for {when(j.not_before)} · {Math.max(0,Math.ceil((Date.parse(j.not_before)-Date.now())/60000))} min remaining</p>}
@@ -36,6 +36,7 @@ function Job({data,refresh,j}:Props&{j:any}){
  <div>{j.steps?.map((s:any)=><div key={s.idx} className="item"><div className="row"><Badge value={s.state}/><strong>{s.name}</strong>{s.action} · {s.method||'no method'}<small>Attempts {s.attempts}/{s.max_attempts} · {when(s.updated_at)}</small></div>
  {(s.last_error||s.blocked_by)&&<p className="bad">{s.last_error||s.blocked_by}</p>}
  {s.evidence?.source&&<p>Evidence · {s.evidence.source} · {s.evidence.state} · {s.evidence.detail}</p>}
+ {can&&j.kind==='startup'&&s.action==='start'&&['pending','issued','manual','unknown','blocked','failed'].includes(s.state)&&<div className="row">{command('start_now','Start now',s.idx)}</div>}
  {['manual','unknown','blocked','failed','done_unverified'].includes(s.state)&&<div className="row"><small>Check independent power evidence and resolve dependency failures. For guests, review <a href="#proxmox">Proxmox</a>.</small>{can&&<>{command('recheck','Recheck state',s.idx)}{command('retry','Retry step',s.idx)}</>}</div>}</div>)}</div>
  {j.plan&&<details><summary>Original plan</summary><Plan plan={j.plan}/></details>}</div></details>
 }

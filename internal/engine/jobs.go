@@ -112,6 +112,11 @@ type Step struct {
 	Depends     []int          `json:"depends"`
 	UpdatedAt   time.Time      `json:"updated_at"`
 	TimeoutSec  int            `json:"timeout_sec"`
+	// Override is an operator "Start now": ignore ordering and wait for nothing.
+	Override bool `json:"override,omitempty"`
+	// Waited records that the hypervisor already had its grace period to
+	// start this guest by itself.
+	Waited bool `json:"waited,omitempty"`
 }
 
 // Terminal reports whether a step will not change without operator action.
@@ -138,6 +143,8 @@ type stepEvidence struct {
 	Name       string         `json:"name"`
 	MethodIdx  int            `json:"method_idx"`
 	TimeoutSec int            `json:"timeout_sec"`
+	Override   bool           `json:"override,omitempty"`
+	Waited     bool           `json:"waited,omitempty"`
 }
 
 func ms(t time.Time) int64 {
@@ -185,7 +192,7 @@ func InsertJob(ctx context.Context, st *store.Store, j *Job) error {
 var ErrDuplicateOccurrence = errors.New("a job for this occurrence already exists")
 
 func upsertStep(ctx context.Context, tx *sql.Tx, s Step) error {
-	ev, _ := json.Marshal(stepEvidence{Op: s.Op, Evidence: s.Evidence, Name: s.Name, MethodIdx: s.MethodIdx, TimeoutSec: s.TimeoutSec})
+	ev, _ := json.Marshal(stepEvidence{Op: s.Op, Evidence: s.Evidence, Name: s.Name, MethodIdx: s.MethodIdx, TimeoutSec: s.TimeoutSec, Override: s.Override, Waited: s.Waited})
 	deps, _ := json.Marshal(s.Depends)
 	_, err := tx.ExecContext(ctx, `INSERT INTO job_steps(job_id,idx,stage,system_id,action,method,state,attempts,max_attempts,deadline,issued_at,op_ref,evidence,last_error,blocked_by,depends,updated_at)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
@@ -259,7 +266,7 @@ func LoadJob(ctx context.Context, st *store.Store, id string) (*Job, error) {
 		if err := json.Unmarshal([]byte(ev), &se); err != nil {
 			return nil, err
 		}
-		s.Op, s.Evidence, s.Name, s.MethodIdx, s.TimeoutSec = se.Op, se.Evidence, se.Name, se.MethodIdx, se.TimeoutSec
+		s.Op, s.Evidence, s.Name, s.MethodIdx, s.TimeoutSec, s.Override, s.Waited = se.Op, se.Evidence, se.Name, se.MethodIdx, se.TimeoutSec, se.Override, se.Waited
 		if err := json.Unmarshal([]byte(deps), &s.Depends); err != nil {
 			return nil, err
 		}
