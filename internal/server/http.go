@@ -12,7 +12,6 @@ import (
 	"path"
 	"runtime"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -212,17 +211,10 @@ func (a *App) state(ctx context.Context, u user) (object, error) {
 	}
 	o["schedules"] = sc
 	now := time.Now().In(a.cfg.Location())
-	up := []engine.Occurrence{}
-	for _, s := range sc {
-		if s.Enabled {
-			for _, x := range engine.Occurrences(s, now.Location(), now.AddDate(0, 0, -1), now.AddDate(0, 0, 8)) {
-				if x.At.After(now) {
-					up = append(up, x)
-				}
-			}
-		}
+	up, e := a.upcoming(ctx, sc, now)
+	if e != nil {
+		return nil, e
 	}
-	sort.Slice(up, func(i, j int) bool { return up[i].At.Before(up[j].At) })
 	o["upcoming"] = up
 	obs := object{}
 	for id := range inv.Systems {
@@ -289,7 +281,7 @@ func (a *App) mutate(r *http.Request, p string, u user) (any, error) {
 			return nil, e
 		}
 		if p == "restore" {
-			return nil, backup.Validate(ctx, req.File, req.Passphrase)
+			return nil, backup.ValidateInDir(ctx, a.st.Dir, req.File, req.Passphrase)
 		}
 		b, e := backup.Create(ctx, a.st, req.Passphrase)
 		return object{"file": b}, e

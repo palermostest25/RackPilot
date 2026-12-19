@@ -87,10 +87,20 @@ func (a Adapter) check(ctx context.Context, t adapters.Target) (channel, error) 
 	if !status.Connected || !strings.HasPrefix(status.Firmware, "RELAYCTL_V2 ") || status.Active != nil {
 		return channel{}, errors.New("Arduino disconnected, busy or unexpected firmware")
 	}
+	// The press URL addresses only the pin. A duplicate mapping cannot
+	// establish which labelled channel will receive the pulse.
+	var match channel
 	for _, ch := range status.Channels {
-		if ch.Pin == pin && ch.Name == name && ch.Enabled && ch.MS == 500 {
-			return ch, nil
+		if ch.Pin != pin {
+			continue
 		}
+		if match.Pin != 0 {
+			return channel{}, errors.New("ambiguous relay pin mapping")
+		}
+		match = ch
+	}
+	if match.Name == name && match.Enabled && match.MS == 500 {
+		return match, nil
 	}
 	return channel{}, errors.New("verify the enabled relay pin, its label and its 500 ms momentary setting")
 }

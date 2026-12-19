@@ -111,7 +111,7 @@ func (e *Executor) Start(ctx context.Context, catchUp time.Duration) error {
 				window = time.Duration(sc.CatchUpMin) * time.Minute
 			}
 		}
-		if (j.State == JobPending || (j.State == JobRunning && !IssuedAny(j))) && j.Priority < PrioOutage && j.OccurrenceKey != "" && !j.NotBefore.IsZero() && !(j.Kind == "startup" && j.Meta.TestRun) && e.Now().Sub(j.NotBefore) > window {
+		if (j.State == JobPending || j.State == JobRunning) && !IssuedAny(j) && j.Priority < PrioOutage && j.OccurrenceKey != "" && !j.NotBefore.IsZero() && j.Kind == "shutdown" && e.Now().Sub(j.NotBefore) > window {
 			_ = SetJobState(ctx, e.St, j.ID, JobCancelled, "missed: controller was not running at the scheduled time (outside catch-up window)", nil, nil)
 			e.Bus.Emit(ctx, events.Event{Severity: model.SevWarning, Category: "job.missed", JobID: j.ID, Message: "scheduled job missed while the controller was down; skipped (no surprise late shutdown)"})
 			continue
@@ -247,12 +247,29 @@ func (e *Executor) run(ctx context.Context, id string) {
 				e.sleep(ctx, id, wait)
 				continue
 			}
-			res, err := e.St.DB.ExecContext(ctx, "UPDATE jobs SET state=?,updated_at=? WHERE id=? AND state=? AND not_before=?", JobRunning, e.Now().UnixMilli(), id, JobPending, ms(j.NotBefore))
+			// Re-evaluate after suspend or an NTP correction. Serialize the
+			// transition with delay, advance and cancel.
+			e.control.Lock()
+			now := e.Now()
+			state, summary, finished := JobRunning, "", int64(0)
+			if j.Kind == "shutdown" && j.Meta.CatchUpSec != nil {
+				window := time.Duration(*j.Meta.CatchUpSec) * time.Second
+				// A zero catch-up setting still permits normal timer jitter.
+				if now.Sub(j.NotBefore) > max(window, time.Second) || j.Meta.WakeAt != nil && !now.Before(*j.Meta.WakeAt) {
+					state, summary, finished = JobCancelled, "missed: shutdown window expired", ms(now)
+				}
+			}
+			res, err := e.St.DB.ExecContext(ctx, "UPDATE jobs SET state=?,updated_at=?,summary=?,finished_at=? WHERE id=? AND state=? AND not_before=? AND not_before<=?", state, ms(now), summary, finished, id, JobPending, ms(j.NotBefore), ms(now))
+			e.control.Unlock()
 			if err != nil {
 				return
 			}
 			if n, _ := res.RowsAffected(); n != 1 {
 				continue
+			}
+			if state == JobCancelled {
+				e.Bus.Emit(ctx, events.Event{Severity: model.SevWarning, Category: "job.missed", JobID: id, Message: summary})
+				return
 			}
 			e.Bus.Emit(ctx, events.Event{Severity: model.SevNotice, Category: "job.started", JobID: id, Message: fmt.Sprintf("%s job started: %s", j.Kind, j.Reason)})
 			continue

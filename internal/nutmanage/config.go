@@ -55,7 +55,12 @@ func (r Request) Config() (nut.ManagedConfig, error) {
 		c.Mode = "netserver"
 		c.Listen = append(c.Listen, nut.ListenAddr{Addr: r.LAN, Port: 3493})
 	}
-	if r.Dead > 0 && r.Dead < 3*max(r.Poll, r.Alert, 5) {
+	// Omitting DEADTIME uses upsmon's 15-second default.
+	dead := r.Dead
+	if dead == 0 {
+		dead = 15
+	}
+	if dead < 3*max(r.Poll, r.Alert, 5) {
 		return c, errors.New("dead time must cover at least three poll intervals")
 	}
 	c.Devices = []nut.ManagedDevice{d}

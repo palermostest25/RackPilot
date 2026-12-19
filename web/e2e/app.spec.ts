@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 
 const pages: [string, string][] = [
   ["overview", "Overview"],
+  ["phones", "Phone app"],
   ["systems", "Systems"],
   ["ups", "UPS & outlets"],
   ["proxmox", "Proxmox"],
@@ -205,7 +206,7 @@ test("shared pages keep the selected menu and align test results with the title"
  await page.getByRole("link",{name:"View details"}).click()
  await expect(page.locator("h1")).toHaveText("Activity")
  await page.reload()
- await expect(page.locator("nav a")).toHaveCount(4)
+ await expect(page.locator("nav a")).toHaveCount(5)
  await expect(page.getByRole("button",{name:"Simple",exact:true})).toHaveAttribute("aria-pressed","true")
  await page.getByRole("button",{name:"Expert",exact:true}).click()
  await expect(page.locator("h1")).toHaveText("Overview")
@@ -214,7 +215,7 @@ test("shared pages keep the selected menu and align test results with the title"
  await page.locator("nav").getByRole("button",{name:"Advanced",exact:true}).click()
  await expect(page.locator("nav a[href='#ups']")).toHaveCount(1)
  if(test.info().project.name==="phone")await page.getByRole("button",{name:"Close menu"}).click()
- for(const title of ["Night routine","Test run","Activity","Add host"]){
+ for(const title of ["Night routine","Test run","Activity","Add host","Phone app"]){
    await go(title)
    await expect(page.locator("nav a[href='#systems']")).toHaveCount(1)
    await expect(page.getByRole("button",{name:"Expert",exact:true})).toHaveAttribute("aria-pressed","true")
@@ -299,4 +300,52 @@ test("changing routine times preserves host selection and stays in Simple",async
  await expect(page.getByText("22:00",{exact:true})).toBeVisible()
  expect(saved?.value).toEqual({...rule,shutdown_at:"22:00"})
  await expect(page.getByRole("button",{name:"Simple",exact:true})).toHaveAttribute("aria-pressed","true")
+})
+
+test("phone app screen offers tap-to-pair and notification routing",async({page})=>{
+ let savedSettings:any
+ await page.route("**/api/v1/state",async route=>{
+  const response=await route.fetch()
+  const data=await response.json()
+  data.demo=false
+  data.phones=[]
+  if(savedSettings)Object.assign(data.settings,savedSettings)
+  await route.fulfill({response,json:data})
+ })
+ await page.route("**/api/v1/phones",async route=>{
+  const body=route.request().postDataJSON()
+  if(body.action==="pair"){
+   await route.fulfill({json:{
+    code:"ABCD-EFGH",
+    link:"rackpilot://pair?u=https%3A%2F%2Frackpilot.example.invalid%3A8787&c=ABCD-EFGH&p=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    url:"https://rackpilot.example.invalid:8787",
+    pin:"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    expires:new Date(Date.now()+600000).toISOString(),
+    qr:"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+   }})
+   return
+  }
+  await route.fulfill({json:{ok:true}})
+ })
+ await page.route("**/api/v1/settings",async route=>{
+  savedSettings=route.request().postDataJSON().values
+  await route.fulfill({json:{ok:true}})
+ })
+ await page.goto("/#phones")
+ await expect(page.locator("h1")).toHaveText("Phone app")
+ await page.getByRole("button",{name:"Pair a phone"}).click()
+ const openApp=page.getByRole("link",{name:"Open in the RackPilot app"})
+ await expect(openApp).toBeVisible()
+ await expect(openApp).toHaveAttribute("href",/^rackpilot:\/\/pair\?/)
+ await page.getByRole("button",{name:"Cancel pairing"}).click()
+ await expect(openApp).toHaveCount(0)
+ await expect(page.getByLabel("Before shutdown")).toHaveValue("app")
+ await expect(page.getByLabel("Job progress and step details")).toHaveValue("off")
+ await expect(page.getByLabel("Sign-ins and controller activity")).toHaveValue("off")
+ await page.getByLabel("Before shutdown").selectOption("ntfy")
+ await page.getByRole("button",{name:"Save notifications"}).click()
+ await expect(page.getByRole("button",{name:"Save notifications"})).toBeDisabled()
+ await expect(page.getByLabel("Before shutdown")).toHaveValue("ntfy")
+ expect(savedSettings).toEqual({"notify.route_warning":"ntfy"})
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width)
 })

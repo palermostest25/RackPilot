@@ -67,6 +67,10 @@ type JobMeta struct {
 	InventoryHash string                      `json:"inventory_hash,omitempty"`
 	ScheduleHash  string                      `json:"schedule_hash,omitempty"`
 	Expedite      bool                        `json:"expedite"`
+	// WakeAt pins the return time to the shutdown that was admitted.
+	WakeAt *time.Time `json:"wake_at,omitempty"`
+	// CatchUpSec applies even when the controller sleeps through a pending timer.
+	CatchUpSec *int64 `json:"catch_up_sec,omitempty"`
 	// EarlyFrom is the start time before the owner moved the job earlier.
 	EarlyFrom *time.Time `json:"early_from,omitempty"`
 }
@@ -94,6 +98,9 @@ type Job struct {
 
 // Step is a durable plan step.
 type Step struct {
+	// Before records the observation before the first command.
+	Before model.PowerState `json:"before,omitempty"`
+
 	JobID       string         `json:"job_id"`
 	Idx         int            `json:"idx"`
 	Stage       int            `json:"stage"`
@@ -140,6 +147,8 @@ func (s Step) Succeeded() bool {
 }
 
 type stepEvidence struct {
+	Before model.PowerState `json:"before,omitempty"`
+
 	Op         adapters.OpRef `json:"op"`
 	Evidence   model.Evidence `json:"evidence"`
 	Name       string         `json:"name"`
@@ -194,7 +203,7 @@ func InsertJob(ctx context.Context, st *store.Store, j *Job) error {
 var ErrDuplicateOccurrence = errors.New("a job for this occurrence already exists")
 
 func upsertStep(ctx context.Context, tx *sql.Tx, s Step) error {
-	ev, _ := json.Marshal(stepEvidence{Op: s.Op, Evidence: s.Evidence, Name: s.Name, MethodIdx: s.MethodIdx, TimeoutSec: s.TimeoutSec, Override: s.Override, Waited: s.Waited})
+	ev, _ := json.Marshal(stepEvidence{Before: s.Before, Op: s.Op, Evidence: s.Evidence, Name: s.Name, MethodIdx: s.MethodIdx, TimeoutSec: s.TimeoutSec, Override: s.Override, Waited: s.Waited})
 	deps, _ := json.Marshal(s.Depends)
 	_, err := tx.ExecContext(ctx, `INSERT INTO job_steps(job_id,idx,stage,system_id,action,method,state,attempts,max_attempts,deadline,issued_at,op_ref,evidence,last_error,blocked_by,depends,updated_at)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
@@ -268,6 +277,7 @@ func LoadJob(ctx context.Context, st *store.Store, id string) (*Job, error) {
 		if err := json.Unmarshal([]byte(ev), &se); err != nil {
 			return nil, err
 		}
+		s.Before = se.Before
 		s.Op, s.Evidence, s.Name, s.MethodIdx, s.TimeoutSec, s.Override, s.Waited = se.Op, se.Evidence, se.Name, se.MethodIdx, se.TimeoutSec, se.Override, se.Waited
 		if err := json.Unmarshal([]byte(deps), &s.Depends); err != nil {
 			return nil, err

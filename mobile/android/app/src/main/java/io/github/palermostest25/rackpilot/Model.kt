@@ -6,6 +6,7 @@ import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -39,7 +40,6 @@ class Model(app: Application) : AndroidViewModel(app) {
         get() = store.leadMinutes
         set(v) {
             store.leadMinutes = v
-            store.alerted = ""
             store.lastStatus?.let { Alerts.schedule(getApplication(), it, store) }
         }
     private var poller: Job? = null
@@ -62,7 +62,10 @@ class Model(app: Application) : AndroidViewModel(app) {
     }
 
     fun refresh(quiet: Boolean = false) {
-        if (store.pairing == null) return
+        if (store.pairing == null) {
+            if (_ui.value.paired) _ui.value = UiState(error = "Pair this phone again.")
+            return
+        }
         viewModelScope.launch {
             if (!quiet) _ui.update { it.copy(loading = true) }
             val s = Alerts.sync(getApplication())
@@ -78,17 +81,27 @@ class Model(app: Application) : AndroidViewModel(app) {
     }
 
     fun act(label: String, action: String, key: String, at: Instant? = null, minutes: Int? = null, done: String) {
+        if (_ui.value.busy != null) return
         val p = store.pairing ?: return
         viewModelScope.launch {
             _ui.update { it.copy(busy = label) }
             try {
-                val s = p.api().routine(action, key, at, minutes)
-                store.lastStatus = s
-                store.alerted = ""
-                Alerts.schedule(getApplication(), s, store)
+                val s = Alerts.requests.withLock {
+                    if (store.pairing != p) return@launch
+                    val response = p.api().routine(action, key, at, minutes)
+                    if (store.pairing != p) return@launch
+                    store.lastStatus = response
+                    Alerts.schedule(getApplication(), response, store, key)
+                    response
+                }
                 _ui.update { it.copy(status = s, updated = Instant.now(), busy = null, error = null, message = done) }
             } catch (e: ApiException) {
-                _ui.update { it.copy(busy = null, message = e.message) }
+                if (store.pairing != p) return@launch
+                if (e.unauthorized) {
+                    store.pairing = null
+                    Alerts.stopAll(getApplication())
+                    _ui.value = UiState(error = e.message)
+                } else _ui.update { it.copy(busy = null, message = e.message) }
             }
         }
     }
@@ -96,6 +109,7 @@ class Model(app: Application) : AndroidViewModel(app) {
     fun consumeMessage() = _ui.update { it.copy(message = null) }
 
     fun pair(link: PairLink, trusted: Boolean = false) {
+        if (_ui.value.paired || _ui.value.busy != null) return
         viewModelScope.launch {
             _ui.update { it.copy(busy = "pair", error = null) }
             var pin = link.pin
@@ -127,10 +141,10 @@ class Model(app: Application) : AndroidViewModel(app) {
     fun unpair() {
         val p = store.pairing
         viewModelScope.launch {
-            p?.api()?.unpair()
             store.pairing = null
             Alerts.stopAll(getApplication())
             _ui.value = UiState()
+            p?.api()?.unpair()
         }
     }
 }

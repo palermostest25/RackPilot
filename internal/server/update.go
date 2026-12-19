@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/palermostest25/RackPilot/internal/engine"
+	"github.com/palermostest25/RackPilot/internal/store"
 )
 
 // Self-update. RackPilot never replaces itself: the service is unprivileged
@@ -29,11 +30,15 @@ var updaterStatus = "/run/rackpilot-updater/status"
 func semver(tag string) ([3]int, bool) {
 	var v [3]int
 	m := releaseTag.FindStringSubmatch(tag)
-	if m == nil {
+	if m == nil || len(tag) > 32 {
 		return v, false
 	}
 	for i := range v {
-		v[i], _ = strconv.Atoi(m[i+1])
+		n, err := strconv.Atoi(m[i+1])
+		if err != nil {
+			return v, false
+		}
+		v[i] = n
 	}
 	return v, true
 }
@@ -128,11 +133,11 @@ func (a *App) requestUpdate(tag string) error {
 	if p == "" {
 		return errors.New("updates are installed by the Linux/PiKVM installer; with Docker, pull the new image")
 	}
-	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, []byte(tag+"\n"), 0o644); err != nil {
-		return err
+	if _, state, _ := lastUpdate(); state == "running" {
+		return errors.New("an update is already running")
 	}
-	return os.Rename(tmp, p)
+	// Manual and automatic requests can race. Publish a complete tag once.
+	return store.CreateFileAtomic(p, []byte(tag+"\n"), 0o644)
 }
 
 func (a *App) update(r *http.Request, u user) (any, error) {
@@ -144,8 +149,7 @@ func (a *App) update(r *http.Request, u user) (any, error) {
 	defer cancel()
 	switch x.Action {
 	case "check":
-		a.checkUpdate(ctx)
-		if a.latestTag() == "" {
+		if a.checkUpdate(ctx) == "" {
 			return nil, errors.New("could not reach GitHub to check for a release")
 		}
 		return a.updateInfo(), nil
@@ -153,13 +157,15 @@ func (a *App) update(r *http.Request, u user) (any, error) {
 		if a.demo {
 			return nil, errors.New("demo isolation")
 		}
-		a.checkUpdate(ctx)
-		latest := a.latestTag()
+		latest := a.checkUpdate(ctx)
 		if latest == "" {
 			return nil, errors.New("could not reach GitHub to find the latest release")
 		}
 		if latest == a.version {
 			return nil, errors.New("already running " + latest)
+		}
+		if !semverless(a.version) && !newer(latest, a.version) {
+			return nil, errors.New("release is not newer than the installed version")
 		}
 		if err := a.updateBlocker(ctx, false); err != nil {
 			return nil, err

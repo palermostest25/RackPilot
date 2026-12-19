@@ -1,4 +1,4 @@
-import {emptyWake,jobResult} from './routine'
+import {emptyWake,jobResult,remainingDelay} from './routine'
 import {useState} from 'react'
 import {ArrowRight} from 'lucide-react'
 import {api,notify,operator,type Props} from './shared'
@@ -39,14 +39,15 @@ function StepProgress({step:s,active,timezone}:{step:any,active:boolean,timezone
  </>
 }
 function Job({data,refresh,j,simple}:Props&{j:any;simple?:boolean}){
- const [minutes,set]=useState(30)
+ const maxDelay=remainingDelay(data,j)
+ const [minutes,set]=useState(Math.min(30,maxDelay))
  const active=['pending','running','blocked'].includes(j.state),can=operator(data)&&j.priority<100&&active
- function command(action:string,label:string,idx?:number){return <Action className="small" disabled={action==='delay'&&!(minutes>0)} question={action==='recheck'?undefined:label+'? '+(action==='start_now'?'This starts it immediately, ignoring order and anything else still starting. A power-button relay is only pressed while the system is not answering.':action==='skip'?'This skips the scheduled occurrence. Review the paired startup.':action==='retry'?'This may issue another power command. Check actual state first.':'Already issued commands cannot be undone.')} run={async()=>{await api('job',{id:j.id,action,idx,minutes:action==='delay'?minutes:undefined});refresh();notify('Request accepted')}}>{label}</Action>}
+ function command(action:string,label:string,idx?:number){return <Action className="small" disabled={action==='delay'&&!(Number.isInteger(minutes)&&minutes>0&&minutes<=maxDelay)} question={action==='recheck'?undefined:label+'? '+(action==='start_now'?'This starts it immediately, ignoring order and anything else still starting. A power-button relay is only pressed while the system is not answering.':action==='skip'?'This skips the shutdown and its paired startup.':action==='retry'?'This may issue another power command. Check actual state first.':'Already issued commands cannot be undone.')} run={async()=>{await api('job',{id:j.id,action,idx,minutes:action==='delay'?minutes:undefined});refresh();notify('Request accepted')}}>{label}</Action>}
  return <details className="card" open={active}><summary><span className="row"><Badge value={emptyWake(j)?"failed":j.state}/>{j.kind}{j.dry_run?' · dry run':''} <small>{when(j.created_at,data.settings['general.timezone'])} · {j.reason}</small></span>{simple && <small>{jobResult(j)}</small>}</summary>
  <div className="stack"><small>{j.id} · {j.requested_by} · policy {j.policy_version}</small>{j.summary}
- {j.state==='pending'&&<p>Scheduled for {when(j.not_before)} · {Math.max(0,Math.ceil((Date.parse(j.not_before)-Date.now())/60000))} min remaining</p>}
+ {j.state==='pending'&&<p>Scheduled for {when(j.not_before,data.settings["general.timezone"])} · {Math.max(0,Math.ceil((Date.parse(j.not_before)-Date.now())/60000))} min remaining</p>}
  {can&&<div className="row">{j.state==='pending'?command('cancel','Cancel pending job'):command('abort','Abort remaining steps')}
- {j.state==='pending'&&!j.meta?.test_run&&j.meta?.schedule_id&&j.kind==='shutdown'&&<>{command('skip','Skip tonight')}<label>Delay (min)<input type="number" min="1" list="delays" value={minutes||''} onChange={e=>set(e.target.valueAsNumber)}/><datalist id="delays">{[15,30,60,120].map(n=><option key={n}>{n}</option>)}</datalist></label>{command('delay','Delay shutdown')}<small>Review the scheduled startup separately.</small></>}</div>}
+ {j.state==='pending'&&!j.meta?.test_run&&j.meta?.schedule_id&&j.kind==='shutdown'&&<>{command('skip','Skip tonight')}{maxDelay>0&&<><label>Delay (min)<input type="number" min="1" max={maxDelay} list="delays" value={minutes||''} onChange={e=>set(e.target.valueAsNumber)}/><datalist id="delays">{[15,30,60,120].map(n=><option key={n}>{n}</option>)}</datalist></label>{command('delay','Delay shutdown')}<small>Up to {maxDelay} min. The startup time stays the same.</small></>}</>}</div>}
  <div>{j.steps?.map((s:any)=><div key={s.idx} className="item"><StepProgress step={s} active={active} timezone={data.settings['general.timezone']}/>
  {can&&j.kind==='startup'&&j.state!=='pending'&&s.action==='start'&&!s.attempts&&['manual','blocked','failed'].includes(s.state)&&<div className="row">{command('start_now','Start now',s.idx)}</div>}
  {['manual','unknown','blocked','failed','done_unverified'].includes(s.state)&&<div className="row"><small>Check independent power evidence and resolve dependency failures. For guests, review <a href="#proxmox">Proxmox</a>.</small>{can&&<>{command('recheck','Recheck state',s.idx)}{command('retry','Retry step',s.idx)}</>}</div>}</div>)}</div>

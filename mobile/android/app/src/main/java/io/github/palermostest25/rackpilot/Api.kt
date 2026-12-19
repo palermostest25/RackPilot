@@ -96,7 +96,29 @@ data class Ups(
 )
 
 @Serializable
+data class AlertRoutes(
+    val warning: Boolean = true,
+    val shutdown: Boolean = true,
+    val startup: Boolean = true,
+    val failure: Boolean = true,
+) {
+    fun allows(job: JobInfo): Boolean = !job.dryRun && when (job.state) {
+        "blocked", "failed", "aborted" -> failure
+        "completed" -> (job.kind == "shutdown" && shutdown) || (job.kind == "startup" && startup)
+        else -> false
+    }
+
+    fun description() = buildList {
+        if (warning) add("shutdown warnings")
+        if (shutdown) add("shutdown results")
+        if (startup) add("startup results")
+        if (failure) add("failures and blocked jobs")
+    }.joinToString().ifEmpty { "none" }
+}
+
+@Serializable
 data class Status(
+    val alerts: AlertRoutes = AlertRoutes(),
     @SerialName("server_time") val serverTime: String = "",
     val timezone: String = "UTC",
     val version: String = "",
@@ -119,6 +141,13 @@ class ApiException(message: String, val unauthorized: Boolean = false) : Excepti
 /** Pairing details from the QR code or typed by hand. */
 data class PairLink(val url: String, val code: String, val pin: String?) {
     companion object {
+        fun validAddress(url: String): Boolean = runCatching {
+            val u = URI(url)
+            u.scheme in listOf("https", "http") && !u.host.isNullOrBlank() &&
+                u.rawUserInfo == null && u.rawQuery == null && u.rawFragment == null &&
+                (u.port == -1 || u.port in 1..65535) && !u.rawAuthority.endsWith(":")
+        }.getOrDefault(false)
+
         /** rackpilot://pair?u=<server>&c=<code>&p=<sha256 of the TLS certificate> */
         fun parse(text: String): PairLink? = runCatching {
             val uri = URI(text.trim())
@@ -129,8 +158,10 @@ data class PairLink(val url: String, val code: String, val pin: String?) {
             }
             val url = q["u"]?.trimEnd('/') ?: return null
             val code = q["c"] ?: return null
-            if (!url.startsWith("https://") && !url.startsWith("http://")) return null
-            PairLink(url, code, q["p"]?.lowercase()?.takeIf { it.matches(Regex("[0-9a-f]{64}")) })
+            if (!validAddress(url) || !code.matches(Regex("[A-Za-z2-9]{4}-?[A-Za-z2-9]{4}"))) return null
+            val pin = q["p"]?.lowercase()
+            if (pin != null && (!url.startsWith("https://") || !pin.matches(Regex("[0-9a-f]{64}")))) return null
+            PairLink(url, code, pin)
         }.getOrNull()
     }
 }
@@ -182,6 +213,8 @@ class Api(private val base: String, private val token: String?, pin: String?) {
     }
 
     private val client: OkHttpClient = OkHttpClient.Builder()
+        .followRedirects(false)
+        .retryOnConnectionFailure(false)
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .callTimeout(30, TimeUnit.SECONDS)
@@ -197,6 +230,12 @@ class Api(private val base: String, private val token: String?, pin: String?) {
         }
         .build()
 
+    private inline fun <reified T> decode(text: String): T = try {
+        json.decodeFromString<T>(text)
+    } catch (_: IllegalArgumentException) {
+        throw ApiException("Unexpected answer from RackPilot")
+    }
+
     suspend fun pair(code: String, name: String): String {
         val body = buildJsonObject {
             put("code", code)
@@ -204,10 +243,10 @@ class Api(private val base: String, private val token: String?, pin: String?) {
             put("platform", "android")
         }
         val reply = call("POST", "pair", body)
-        return json.decodeFromString<PairReply>(reply).token
+        return decode<PairReply>(reply).token.takeIf { it.isNotBlank() } ?: throw ApiException("Missing pairing token")
     }
 
-    suspend fun status(): Status = json.decodeFromString(call("GET", "status", null))
+    suspend fun status(): Status = decode(call("GET", "status", null))
 
     suspend fun routine(action: String, key: String, at: Instant? = null, minutes: Int? = null): Status {
         val body = buildJsonObject {
@@ -216,7 +255,7 @@ class Api(private val base: String, private val token: String?, pin: String?) {
             if (at != null) put("at", at.toString())
             if (minutes != null) put("minutes", minutes)
         }
-        return json.decodeFromString(call("POST", "routine", body))
+        return decode(call("POST", "routine", body))
     }
 
     suspend fun unpair() {
@@ -244,7 +283,11 @@ class Api(private val base: String, private val token: String?, pin: String?) {
             )
         }
         res.use {
-            val text = it.body.string()
+            val text = try {
+                it.body.string()
+            } catch (_: java.io.IOException) {
+                throw ApiException("Incomplete response from RackPilot", unauthorized = it.code == 401)
+            }
             if (!it.isSuccessful) {
                 val msg = runCatching { json.parseToJsonElement(text).let { e -> (e as JsonObject)["error"]?.jsonPrimitive?.content } }.getOrNull()
                 throw ApiException(msg ?: "RackPilot answered ${it.code}", unauthorized = it.code == 401)

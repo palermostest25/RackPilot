@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import io.github.palermostest25.rackpilot.Hero
 import io.github.palermostest25.rackpilot.Status
 import io.github.palermostest25.rackpilot.clock
+import io.github.palermostest25.rackpilot.day
 import io.github.palermostest25.rackpilot.human
 import io.github.palermostest25.rackpilot.zone
 import java.time.Duration
@@ -58,7 +59,10 @@ fun TimeSheet(status: Status, hero: Hero.Scheduled, onDismiss: () -> Unit, onSet
     LaunchedEffect(picker.hour, picker.minute) {
         if (chip != null && hero.at.plus(Duration.ofMinutes(chip!!.toLong())).atZone(zone).toLocalTime().let { it.hour != picker.hour || it.minute != picker.minute }) chip = null
     }
-    val picked = nextAt(LocalTime.of(picker.hour, picker.minute), zone, now)
+    val time = LocalTime.of(picker.hour, picker.minute)
+    // Keep relative choices on the actual occurrence, even after a skipped day.
+    val picked = chip?.let { hero.at.plus(Duration.ofMinutes(it.toLong())) }
+        ?: if (time == start.withSecond(0).withNano(0)) hero.at else nextAt(time, zone, now)
     val planned = hero.planned ?: hero.at
     val diff = Duration.between(planned, picked)
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet) {
@@ -89,11 +93,11 @@ fun TimeSheet(status: Status, hero: Hero.Scheduled, onDismiss: () -> Unit, onSet
                 diff.isZero -> "The usual time"
                 else -> "${diff.human()} later than usual"
             }
-            Text(note, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-            hero.wake?.let { Text("Still wakes at ${it.clock(zone)}", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
+            Text("${picked.day(zone, now)} · $note", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+            hero.wake?.let { Text(if (!picked.isBefore(it)) "Choose a time before wake-up" else "Still wakes at ${it.clock(zone)}", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
             Button(
                 onClick = { onSet(picked, "Shutdown set for ${picked.clock(zone)}") },
-                enabled = picked.isAfter(now) && picked != hero.at,
+                enabled = picked.isAfter(now) && picked != hero.at && (hero.wake == null || picked.isBefore(hero.wake)),
                 modifier = Modifier.fillMaxWidth().height(56.dp),
                 shape = RoundedCornerShape(18.dp),
             ) { Text("Shut down at ${picked.clock(zone)}") }

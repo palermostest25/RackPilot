@@ -5,13 +5,23 @@ import { Plan } from "./Activity";
 import { emptyWake, failureReason } from "./routine";
 export default function TestRun({ data, refresh }: Props) {
   const eligible = data.schedules.filter(
-    (s: any) => s.enabled && s.armed && s.start_enabled && !s.outlet_cut,
+    (s: any) =>
+      s.enabled &&
+      s.armed &&
+      s.start_enabled &&
+      !s.outlet_cut &&
+      !s.block_if_warning_undelivered,
   );
-  const [selected, pick] = useState(""),
+  const [selected, pick] = useState(
+      () =>
+        new URLSearchParams(location.hash.split("?")[1]).get("schedule") || "",
+    ),
     [review, setReview] = useState<any>(),
     [confirm, type] = useState(""),
     [submitted, mark] = useState<any>();
-  const schedule = eligible.find((s: any) => s.id === selected) || eligible[0];
+  const schedule = selected
+    ? eligible.find((s: any) => s.id === selected)
+    : eligible[0];
   const jobs = data.jobs.filter((j: any) => j.meta?.test_run);
   const latest =
     submitted && !jobs.some((j: any) => j.id === submitted.id)
@@ -33,9 +43,14 @@ export default function TestRun({ data, refresh }: Props) {
     latest && ["pending", "running", "blocked"].includes(latest.state);
   const live = data.settings["automation.armed"] && schedule;
   const submit = async (mode: string) => {
+    if (mode === "preview") {
+      setReview(undefined);
+      type("");
+    }
     const r = await api("test-run", { mode, schedule: schedule.id, confirm });
     type("");
-    if (mode === "preview") setReview({ ...r, id: schedule.id });
+    if (mode === "preview")
+      setReview({ ...r, schedule: JSON.stringify(schedule) });
     else {
       mark(r);
       setReview(undefined);
@@ -132,8 +147,15 @@ export default function TestRun({ data, refresh }: Props) {
           )}
           {!live ? (
             <div className="notice warn">
+              {selected && !schedule && (
+                <p>
+                  This schedule is unavailable for testing.{" "}
+                  <a href="#simple">Return to Night routine</a>.
+                </p>
+              )}
               Arm the master switch and a <a href="#schedules">schedule</a> with
-              startup enabled and outlet switching disabled first.
+              startup enabled, no outlet switching and no mandatory warning
+              delivery.
             </div>
           ) : (
             <>
@@ -159,7 +181,7 @@ export default function TestRun({ data, refresh }: Props) {
                 <strong>{schedule.name}</strong>
               )}
               <Action run={() => submit("preview")}>Check before test</Action>
-              {review?.id === schedule.id && (
+              {review?.schedule === JSON.stringify(schedule) && (
                 <>
                   <div className="notice warn">
                     {review.running.length} running systems including guests.

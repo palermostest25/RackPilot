@@ -1,3 +1,4 @@
+import { remainingDelay } from "./routine";
 import { useEffect, useState } from "react";
 import { admin, api, notify, operator, type Props } from "./shared";
 import { Action, Badge, Form, fields, options, when } from "./ui";
@@ -541,7 +542,8 @@ function MobileActions({ data, refresh }: Props) {
     (j: any) =>
       j.priority < 100 &&
       j.kind === "shutdown" &&
-      (j.state === "blocked" || (j.state === "pending" && j.meta.schedule_id)),
+      (j.state === "blocked" ||
+        (j.state === "pending" && !j.meta.test_run && j.meta.schedule_id)),
   );
   return (
     <section className="card stack">
@@ -558,6 +560,7 @@ function MobileActions({ data, refresh }: Props) {
         const schedule = data.schedules.find(
           (s: any) => s.id === j.meta.schedule_id,
         );
+        const zone = schedule?.timezone || data.settings["general.timezone"];
         function button(action: string, label: string, idx?: number) {
           return (
             <Action
@@ -601,18 +604,17 @@ function MobileActions({ data, refresh }: Props) {
                 <p>
                   Skipping keeps this plan’s dependent devices on and cancels
                   the paired wake. Delay keeps the original wake time{" "}
-                  {schedule?.start_enabled
-                    ? schedule.start_at +
-                      " " +
-                      (schedule.timezone || data.settings["general.timezone"])
-                    : "(no automatic wake)"}
+                  {j.meta.wake_at
+                    ? when(j.meta.wake_at, zone) + " " + zone
+                    : schedule?.start_enabled
+                      ? schedule.start_at + " " + zone
+                      : "(no automatic wake)"}
                   . Other schedules and outage protection still apply.
                 </p>
                 {operator(data) && (
                   <div className="row">
                     {button("skip", "Skip tonight")}
-                    {j.meta.delayed_min + 120 <=
-                      data.settings["scheduler.max_delay_min"] &&
+                    {remainingDelay(data, j) >= 120 &&
                       button("delay", "Delay 2 hours")}
                   </div>
                 )}

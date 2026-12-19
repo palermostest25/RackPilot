@@ -110,7 +110,7 @@ func state(ctx context.Context, t adapters.Target) (*atx, error) {
 func (Adapter) Observe(ctx context.Context, t adapters.Target) (model.Evidence, error) {
 	a, err := state(ctx, t)
 	if err != nil {
-		return adapters.Ev(t, model.StateUnreachable, false, err.Error()), err
+		return adapters.Ev(t, netx.APIAvailability(err), false, err.Error()), err
 	}
 	if !a.Enabled {
 		return adapters.Ev(t, model.StateUnknown, false, "ATX is disabled/not wired on this PiKVM"), adapters.ErrUnsupported

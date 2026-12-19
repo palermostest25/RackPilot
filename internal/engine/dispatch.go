@@ -152,6 +152,10 @@ func (e *Executor) issue(ctx context.Context, j *Job, inv *Inventory, s *Step, c
 		if s.Action == ActShutdown && sys.Kind == model.KindProxmoxNode && strings.Contains(j.Plan.stepNote(s.Idx), "full-cluster") {
 			t.Method.Params["planned_full_cluster"] = "true"
 		}
+		// A warning can precede dispatch by hours, or be planned with a cold cache.
+		if s.Action == ActShutdown && s.Attempts == 0 {
+			s.Before = obs.State
+		}
 		// Durable intent before the side effect.
 		s.State, s.Method = StepIssuing, string(m.Type)
 		s.Attempts++

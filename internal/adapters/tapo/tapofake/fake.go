@@ -44,6 +44,8 @@ type Device struct {
 	IgnoreSwitch bool
 	// ExpireNext makes the next request answer 403 once.
 	ExpireNext bool
+	// OmitField simulates firmware returning incomplete device or energy data.
+	OmitField string
 }
 
 type fakeSession struct {
@@ -168,6 +170,9 @@ func (f *Device) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		default:
 			resp["error_code"] = -1002
+		}
+		if fields, ok := resp["result"].(map[string]any); ok {
+			delete(fields, f.OmitField)
 		}
 		out, _ := json.Marshal(resp)
 		ct := encrypt(s.key, iv, out)

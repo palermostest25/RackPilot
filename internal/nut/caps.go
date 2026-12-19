@@ -175,7 +175,7 @@ func Decode(sourceID, ups string, vars map[string]string, cmds []string, rw map[
 	}
 	for _, c := range cmds {
 		p := strings.Split(c, ".")
-		if len(p) == 4 && p[0] == "outlet" {
+		if len(p) == 4 && p[0] == "outlet" && p[2] == "load" {
 			o := idx[p[1]]
 			if o == nil {
 				o = &OutletInfo{Index: p[1]}

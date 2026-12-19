@@ -1,10 +1,9 @@
 import { PlugRoutine } from "./PlugRoutine";
 import { DirectRoutine } from "./NightRoutine";
 import { useState } from "react";
-import { Plus } from "lucide-react";
+import { Plus, Smartphone } from "lucide-react";
 import { type Props } from "./shared";
 import { Outlet } from "./Power";
-import { Phones } from "./Phones";
 
 export default function Simple(p: Props) {
   const { data, refresh } = p;
@@ -81,10 +80,16 @@ export default function Simple(p: Props) {
             {rule?.timezone || data.settings["general.timezone"]}
           </span>
         </div>
-        <a className="button" href="#add">
-          <Plus size={16} />
-          Add host
-        </a>
+        <div className="row">
+          <a className="button" href="#phones">
+            <Smartphone size={16} />
+            Phone app
+          </a>
+          <a className="button" href="#add">
+            <Plus size={16} />
+            Add host
+          </a>
+        </div>
       </div>
       {rule &&
       !rule.outlet_cut &&
@@ -137,9 +142,6 @@ export default function Simple(p: Props) {
             <a href="#ups">Add your UPS and its power group first →</a>
           )}
         </section>
-      )}
-      {["owner", "admin"].includes(data.user.role) && (
-        <Phones data={data} refresh={refresh} />
       )}
     </div>
   );

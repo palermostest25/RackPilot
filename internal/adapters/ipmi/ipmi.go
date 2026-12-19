@@ -173,7 +173,9 @@ func (a Adapter) Observe(ctx context.Context, t adapters.Target) (model.Evidence
 	}
 	out, err := sess.run(ctx, opStatus)
 	if err != nil {
-		return adapters.Ev(t, model.StateUnreachable, false, err.Error()), err
+		// An ipmitool failure can be an authentication or parsing error.
+		// It cannot establish that the host has gone silent.
+		return adapters.Ev(t, model.StateUnknown, false, err.Error()), err
 	}
 	st := parse(out)
 	return adapters.Ev(t, st, st != model.StateUnknown, out), nil

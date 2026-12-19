@@ -80,7 +80,13 @@ func (s *Service) switchBank(ctx context.Context, o model.Outlet, want string) e
 		return e
 	}
 	for _, a := range all {
-		if !o.SmartPlug() && a.ID != o.ID && a.NUTSourceID == o.NUTSourceID && a.UPS == o.UPS && a.Index == o.Index {
+		if a.ID == o.ID {
+			continue
+		}
+		if o.SmartPlug() && a.SmartPlug() && (a.DeviceID == o.DeviceID || a.Host == o.Host && a.Index == o.Index) {
+			return errors.New("another outlet is bound to the same plug")
+		}
+		if !o.SmartPlug() && a.NUTSourceID == o.NUTSourceID && a.UPS == o.UPS && a.Index == o.Index {
 			return errors.New("duplicate bank mapping")
 		}
 	}

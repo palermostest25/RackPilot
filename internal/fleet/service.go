@@ -191,23 +191,25 @@ func (f *Service) report(ctx context.Context, q wire.Heartbeat) (any, error) {
 	}
 	s.seen, s.info = now, q.Info
 	reply := wire.Reply{Nonce: q.Nonce, Status: status}
+	if c := s.pending; c != nil && status == "approved" && c.ctx.Err() == nil {
+		if q.Accept == "" {
+			reply.Action, reply.Operation = "prepare", c.id
+		} else {
+			if q.Accept != c.id {
+				return nil, denied
+			}
+			reply.Action, reply.Operation = "shutdown", c.id
+			s.pending = nil
+			close(c.delivered)
+		}
+	}
+	// A rejected shutdown acceptance discards the entire reply. Only mark
+	// the relay collected once we know this heartbeat will receive it.
 	if w := s.wake; w != nil && status == "approved" && w.ctx.Err() == nil {
 		req := w.req
 		reply.Wake = &req
 		s.wake = nil
 		close(w.delivered)
-	}
-	if c := s.pending; c != nil && status == "approved" && c.ctx.Err() == nil {
-		if q.Accept == "" {
-			reply.Action, reply.Operation = "prepare", c.id
-			return reply, nil
-		}
-		if q.Accept != c.id {
-			return nil, denied
-		}
-		reply.Action, reply.Operation = "shutdown", c.id
-		s.pending = nil
-		close(c.delivered)
 	}
 	return reply, nil
 }

@@ -161,11 +161,20 @@ func TestEnrollmentApprovalAndShutdownDelivery(t *testing.T) {
 	if prepare.Action != "prepare" {
 		t.Fatal("prepare not offered", prepare)
 	}
+	wake := &wakeCommand{req: wire.Wake{ID: random()}, ctx: ctx, delivered: make(chan struct{})}
+	f.mu.Lock()
+	f.sessions[a.id].wake = wake
+	f.mu.Unlock()
 	if _, err := a.beat(t, f, "not-the-operation"); !errors.Is(err, denied) {
 		t.Fatal("mismatched accept released the command")
 	}
+	select {
+	case <-wake.delivered:
+		t.Fatal("rejected heartbeat consumed relay request")
+	default:
+	}
 	final, err := a.beat(t, f, prepare.Operation)
-	if err != nil || final.Action != "shutdown" {
+	if err != nil || final.Action != "shutdown" || final.Wake == nil || final.Wake.ID != wake.req.ID {
 		t.Fatal(final, err)
 	}
 	op := <-done

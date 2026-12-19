@@ -15,8 +15,8 @@ import (
 )
 
 func (s *Service) overrides(ctx context.Context) (map[string]string, error) {
-	rows, err := s.st.DB.QueryContext(ctx, `SELECT substr(key,length(kind)+2), CASE WHEN kind='delay' THEN value ELSE 'skip' END FROM overrides WHERE kind IN ('delay','skip','missed')
- UNION ALL SELECT occurrence_key, CASE WHEN state='cancelled' THEN 'skip' ELSE CAST(coalesce(json_extract(snapshot,'$.delayed_min'),0) AS TEXT) END FROM jobs WHERE kind='shutdown' AND priority=?`, engine.PrioScheduled)
+	rows, err := s.st.DB.QueryContext(ctx, `SELECT substr(key,length(kind)+2), CASE WHEN kind IN ('delay','early') THEN value ELSE 'skip' END FROM overrides WHERE kind IN ('delay','early','skip','missed')
+ UNION ALL SELECT occurrence_key, CASE WHEN state='cancelled' THEN 'skip' ELSE strftime('%Y-%m-%dT%H:%M:%SZ',not_before/1000,'unixepoch') END FROM jobs WHERE kind='shutdown' AND occurrence_key LIKE 'sched:%' AND priority=?`, engine.PrioScheduled)
 	if err != nil {
 		return nil, err
 	}
@@ -27,7 +27,7 @@ func (s *Service) overrides(ctx context.Context) (map[string]string, error) {
 		if err := rows.Scan(&k, &v); err != nil {
 			return nil, err
 		}
-		if m[k] != "skip" {
+		if m[k] != "skip" && (len(m[k]) < 20 || len(v) >= 20 || v == "skip") {
 			m[k] = v
 		}
 	}

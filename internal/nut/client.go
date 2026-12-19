@@ -169,6 +169,9 @@ func (c *Client) readLine() (string, error) {
 }
 
 func (c *Client) cmdLocked(ctx context.Context, cmd string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if strings.ContainsAny(cmd, "\r\n") {
 		return "", errors.New("invalid command")
 	}
@@ -182,6 +185,9 @@ func (c *Client) cmdLocked(ctx context.Context, cmd string) (string, error) {
 	}
 	if strings.HasPrefix(line, "ERR ") {
 		f := strings.Fields(line)
+		if len(f) < 2 {
+			return "", errors.New("missing upsd error code")
+		}
 		return "", &Error{Code: f[1]}
 	}
 	return line, nil
@@ -275,9 +281,10 @@ func (c *Client) Vars(ctx context.Context, ups string) (map[string]string, error
 	}
 	out := map[string]string{}
 	for _, r := range rows {
-		if len(r) >= 4 && r[0] == "VAR" {
-			out[r[2]] = r[3]
+		if len(r) < 4 || r[0] != "VAR" || r[1] != ups {
+			return nil, errors.New("invalid or mismatched LIST VAR response")
 		}
+		out[r[2]] = r[3]
 	}
 	return out, nil
 }
@@ -293,9 +300,10 @@ func (c *Client) Commands(ctx context.Context, ups string) ([]string, error) {
 	}
 	out := []string{}
 	for _, r := range rows {
-		if len(r) >= 3 && r[0] == "CMD" {
-			out = append(out, r[2])
+		if len(r) < 3 || r[0] != "CMD" || r[1] != ups {
+			return nil, errors.New("invalid or mismatched LIST CMD response")
 		}
+		out = append(out, r[2])
 	}
 	return out, nil
 }
@@ -311,9 +319,10 @@ func (c *Client) RWVars(ctx context.Context, ups string) (map[string]string, err
 	}
 	out := map[string]string{}
 	for _, r := range rows {
-		if len(r) >= 4 && r[0] == "RW" {
-			out[r[2]] = r[3]
+		if len(r) < 4 || r[0] != "RW" || r[1] != ups {
+			return nil, errors.New("invalid or mismatched LIST RW response")
 		}
+		out[r[2]] = r[3]
 	}
 	return out, nil
 }

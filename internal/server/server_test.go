@@ -281,3 +281,58 @@ func TestSmartPlugOutletValidation(t *testing.T) {
 		t.Fatal("plug credentials not deleted with the outlet")
 	}
 }
+
+func TestValidateBackupOnDataVolume(t *testing.T) {
+	b := rig(t, true)
+	b.call(t, "session", nil, 200)
+	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing"))
+	pass := token()
+	file := b.call(t, "backup", object{"passphrase": pass}, 200)["file"]
+	b.call(t, "restore", object{"passphrase": token(), "file": file}, 400)
+	b.call(t, "restore", object{"passphrase": pass, "file": file}, 200)
+	if files, err := filepath.Glob(filepath.Join(b.a.st.Dir, ".rackpilot-validate-*")); err != nil || len(files) != 0 {
+		t.Fatalf("staging cleanup: %v %v", files, err)
+	}
+}
+
+func TestSnapshotRetentionPreservesOperatorCopies(t *testing.T) {
+	a := rig(t, true).a
+	if _, err := a.cfg.Update(t.Context(), object{"backup.keep": float64(1)}); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(a.st.Dir, "backups")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	copyPath := filepath.Join(dir, "snapshot-manual.db")
+	if err := os.WriteFile(copyPath, []byte("retained"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if err := a.snapshot(t.Context(), now); err != nil {
+		t.Fatal(err)
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil || len(files) != 2 {
+		t.Fatalf("initial snapshot: %v %v", files, err)
+	}
+	previous := filepath.Join(dir, files[0].Name())
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	later := now.Add(30 * 24 * time.Hour)
+	if err := a.snapshot(ctx, later); err == nil {
+		t.Fatal("cancelled snapshot succeeded")
+	}
+	if _, err := os.Stat(previous); err != nil {
+		t.Fatal("lost previous snapshot on failure", err)
+	}
+	if err := a.snapshot(t.Context(), later); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(previous); !os.IsNotExist(err) {
+		t.Fatal("old snapshot not pruned", err)
+	}
+	if data, err := os.ReadFile(copyPath); err != nil || string(data) != "retained" {
+		t.Fatal("operator copy changed", err)
+	}
+}

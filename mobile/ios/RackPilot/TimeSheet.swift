@@ -16,9 +16,11 @@ struct TimeSheet: View {
     var wake: Date?
     var set: (Date) -> Void
     @State private var picked = Date()
+    @State private var relative: Date?
     @Environment(\.dismiss) private var dismiss
 
     private var target: Date {
+        if picked == relative || picked == at { return picked }
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = zone
         let c = cal.dateComponents([.hour, .minute], from: picked)
@@ -32,7 +34,10 @@ struct TimeSheet: View {
                     HStack(spacing: 8) {
                         ForEach([-120, -60, -30, 30, 60, 120], id: \.self) { m in
                             Button((m < 0 ? "−" : "+") + human(Double(abs(m) * 60))) {
-                                withAnimation(.snappy) { picked = at.addingTimeInterval(Double(m) * 60) }
+                                withAnimation(.snappy) {
+                                    picked = at.addingTimeInterval(Double(m) * 60)
+                                    relative = picked
+                                }
                             }
                             .buttonStyle(.bordered)
                             .buttonBorderShape(.capsule)
@@ -40,19 +45,20 @@ struct TimeSheet: View {
                     }
                     .padding(.horizontal)
                 }
-                DatePicker("Time", selection: $picked, displayedComponents: .hourAndMinute)
+                DatePicker("Time", selection: Binding(get: { picked }, set: { relative = nil; picked = $0 }), displayedComponents: .hourAndMinute)
                     .datePickerStyle(.wheel)
                     .labelsHidden()
                     .environment(\.timeZone, zone)
                     .environment(\.locale, Locale(identifier: "en_GB"))
                 let t = target
                 let diff = t.timeIntervalSince(planned)
+                Text(t.day(zone)).font(.headline)
                 Text(t <= Date() ? "That time has passed"
                      : abs(diff) < 60 ? "The usual time"
                      : diff < 0 ? "\(human(-diff)) earlier than usual · in \(human(t.timeIntervalSinceNow))"
                      : "\(human(diff)) later than usual")
                     .foregroundStyle(.secondary)
-                if let wake { Text("Still wakes at \(wake.clock(zone))").font(.footnote).foregroundStyle(.secondary) }
+                if let wake { Text(t >= wake ? "Choose a time before wake-up" : "Still wakes at \(wake.clock(zone))").font(.footnote).foregroundStyle(.secondary) }
                 Spacer()
                 Button {
                     set(t)
@@ -61,7 +67,7 @@ struct TimeSheet: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .buttonBorderShape(.roundedRectangle(radius: 18))
-                .disabled(t <= Date() || abs(t.timeIntervalSince(at)) < 60)
+                .disabled(t <= Date() || abs(t.timeIntervalSince(at)) < 60 || t >= (wake ?? .distantFuture))
                 .padding(.horizontal)
             }
             .padding(.vertical)

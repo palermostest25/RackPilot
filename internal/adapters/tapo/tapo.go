@@ -323,9 +323,10 @@ func (c *Client) call(ctx context.Context, method string, params any, out any) e
 			c.session = ""
 			return err
 		}
-		// 403 means the plug dropped the session before applying anything;
-		// a fresh handshake and one resend is safe.
-		if resp.StatusCode == http.StatusForbidden && attempt == 0 {
+		// Only reads may recover a dropped session transparently. Replaying
+		// a switch after reauthentication would bypass the device ID check.
+		retryRead := attempt == 0 && (method == "get_device_info" || method == "get_energy_usage")
+		if resp.StatusCode == http.StatusForbidden && retryRead {
 			c.session = ""
 			continue
 		}
@@ -343,9 +344,11 @@ func (c *Client) call(ctx context.Context, method string, params any, out any) e
 			return errors.New("plug response is not JSON")
 		}
 		if env.ErrorCode != 0 {
-			if env.ErrorCode == 9999 && attempt == 0 { // session timeout
+			if env.ErrorCode == 9999 { // session timeout
 				c.session = ""
-				continue
+				if retryRead {
+					continue
+				}
 			}
 			return fmt.Errorf("plug refused %s (error %d)", method, env.ErrorCode)
 		}
@@ -361,6 +364,10 @@ func (c *Client) call(ctx context.Context, method string, params any, out any) e
 // within runs a blocking library call under ctx. The call itself is bounded
 // by the library's own 10 s HTTP timeout.
 func within[T any](ctx context.Context, f func() (T, error)) (T, error) {
+	if err := ctx.Err(); err != nil {
+		var zero T
+		return zero, err
+	}
 	type res struct {
 		v   T
 		err error
@@ -398,7 +405,8 @@ func (c *Client) callTPAP(ctx context.Context, method string, params any, out an
 		body["params"] = params
 	}
 	plain, _ := json.Marshal(body)
-	r, err := within(ctx, func() (*upstream.UntypedResponse, error) { return c.tpap.Request(plain) })
+	session := c.tpap
+	r, err := within(ctx, func() (*upstream.UntypedResponse, error) { return session.Request(plain) })
 	if err != nil {
 		c.tpap = nil // log in again next time; a failed request is never replayed
 		return errors.New("plug request failed")
@@ -419,10 +427,18 @@ func (c *Client) callTPAP(ctx context.Context, method string, params any, out an
 
 // Info reads device identity and relay state.
 func (c *Client) Info(ctx context.Context) (Info, error) {
-	var i Info
-	if err := c.call(ctx, "get_device_info", nil, &i); err != nil {
-		return i, err
+	var r struct {
+		Info
+		On *bool `json:"device_on"`
 	}
+	if err := c.call(ctx, "get_device_info", nil, &r); err != nil {
+		return Info{}, err
+	}
+	if r.On == nil {
+		return Info{}, errors.New("plug did not report relay state")
+	}
+	i := r.Info
+	i.On = *r.On
 	if b, err := base64.StdEncoding.DecodeString(i.Nickname); err == nil {
 		i.Nickname = string(b)
 	}
@@ -435,15 +451,18 @@ func (c *Client) Info(ctx context.Context) (Info, error) {
 // Energy reads metering (P110, P110M, P115). Power is reported in mW.
 func (c *Client) Energy(ctx context.Context) (Energy, error) {
 	var r struct {
-		CurrentPower float64 `json:"current_power"`
-		TodayEnergy  float64 `json:"today_energy"`
-		MonthEnergy  float64 `json:"month_energy"`
-		TodayRuntime int     `json:"today_runtime"`
+		CurrentPower *float64 `json:"current_power"`
+		TodayEnergy  float64  `json:"today_energy"`
+		MonthEnergy  float64  `json:"month_energy"`
+		TodayRuntime int      `json:"today_runtime"`
 	}
 	if err := c.call(ctx, "get_energy_usage", nil, &r); err != nil {
 		return Energy{}, err
 	}
-	return Energy{PowerW: r.CurrentPower / 1000, TodayWh: r.TodayEnergy, MonthWh: r.MonthEnergy, TodayRuntimeM: r.TodayRuntime}, nil
+	if r.CurrentPower == nil || *r.CurrentPower < 0 {
+		return Energy{}, errors.New("missing or invalid plug power reading")
+	}
+	return Energy{PowerW: *r.CurrentPower / 1000, TodayWh: r.TodayEnergy, MonthWh: r.MonthEnergy, TodayRuntimeM: r.TodayRuntime}, nil
 }
 
 // Switch turns the relay on or off.

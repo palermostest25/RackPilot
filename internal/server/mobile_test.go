@@ -143,11 +143,23 @@ func TestPhoneMovesTonightsShutdown(t *testing.T) {
 		t.Fatal("not moved later", next)
 	}
 	phoneCall(t, b.a, "POST", "routine", tok, object{"action": "reset", "key": key}, 200)
-	phoneCall(t, b.a, "POST", "routine", tok, object{"action": "set", "key": key, "at": now.Add(-time.Hour)}, 200)
-	// A time in the past means now; the job starts in its warning period.
+	// Picking a past time is rejected; "now" triggers the 1-minute warning path.
+	phoneCall(t, b.a, "POST", "routine", tok, object{"action": "set", "key": key, "at": now.Add(-time.Hour)}, 409)
+	phoneCall(t, b.a, "POST", "routine", tok, object{"action": "now", "key": key}, 200)
 	j, _ := engine.JobByOccurrence(ctx, b.a.st, key)
 	if j == nil || !j.DryRun {
 		t.Fatalf("expected a dry-run job for a disarmed schedule: %+v", j)
+	}
+	// Notification routing flags flow to the mobile app.
+	alerts, _ := st["alerts"].(map[string]any)
+	if alerts["warning"] != true || alerts["shutdown"] != true || alerts["startup"] != true || alerts["failure"] != false {
+		t.Fatalf("unexpected default mobile alerts: %v", alerts)
+	}
+	b.call(t, "settings", object{"values": object{"notify.route_warning": "ntfy", "notify.route_failure": "app"}}, 200)
+	st = phoneCall(t, b.a, "GET", "status", tok, nil, 200)
+	alerts, _ = st["alerts"].(map[string]any)
+	if alerts["warning"] != false || alerts["failure"] != true {
+		t.Fatalf("updated mobile alerts not reflected: %v", alerts)
 	}
 	phoneCall(t, b.a, "POST", "routine", tok, object{"action": "bogus", "key": key}, 409)
 	phoneCall(t, b.a, "POST", "routine", tok, object{"action": "delay", "key": key, "minutes": 0}, 409)

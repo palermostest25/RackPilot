@@ -1,5 +1,7 @@
 package io.github.palermostest25.rackpilot.ui
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -57,8 +59,11 @@ fun SettingsSheet(model: Model, ui: UiState, onDismiss: () -> Unit) {
     }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { notifOk = it }
     ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp).navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp).navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Text("Settings", style = MaterialTheme.typography.titleLarge)
+            Text("Routed to this app", style = MaterialTheme.typography.titleSmall)
+            Text(ui.status?.alerts?.description() ?: "Waiting for controller", style = MaterialTheme.typography.bodyMedium)
+            Text("An admin can change routing in Phone app → Notifications on the controller. This phone only controls warning timing.", style = MaterialTheme.typography.bodySmall)
             Text("Alert before shutdown", style = MaterialTheme.typography.titleSmall)
             val options = listOf(0 to "Off", 5 to "5 min", 10 to "10 min", 15 to "15 min", 30 to "30 min")
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
@@ -71,7 +76,7 @@ fun SettingsSheet(model: Model, ui: UiState, onDismiss: () -> Unit) {
                 }
             }
             Text(
-                "The alert has Delay and Skip buttons. ntfy alerts from RackPilot keep working too.",
+                "When routed here, warnings include Delay and Skip. Off mutes only these warnings.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

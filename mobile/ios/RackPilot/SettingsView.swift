@@ -11,6 +11,8 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 Section {
+                    Text("Routed to this app").font(.headline)
+                    Text(model.status?.routes.description ?? "Waiting for controller")
                     Picker("Alert before shutdown", selection: $model.lead) {
                         Text("Off").tag(0)
                         Text("5 min").tag(5)
@@ -26,7 +28,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Alerts")
                 } footer: {
-                    Text("The alert has Delay and Skip buttons. ntfy alerts from RackPilot keep working too.")
+                    Text("An admin can change routing in Phone app → Notifications on the controller. This phone only controls warning timing. Off mutes only warnings.")
                 }
                 Section("Controller") {
                     LabeledContent("Address", value: model.url)

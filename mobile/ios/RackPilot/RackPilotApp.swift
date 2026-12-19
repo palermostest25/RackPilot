@@ -23,8 +23,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         guard let key = response.notification.request.content.userInfo["key"] as? String,
+              let tag = response.notification.request.content.userInfo["tag"] as? String,
               [Alerts.delayAction, Alerts.skipAction].contains(response.actionIdentifier) else { return }
-        await Alerts.handle(action: response.actionIdentifier, key: key)
+        await Alerts.handle(action: response.actionIdentifier, key: key, tag: tag)
     }
 }
 

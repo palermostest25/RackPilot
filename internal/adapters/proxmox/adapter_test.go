@@ -122,7 +122,7 @@ func TestGuestLifecycle(t *testing.T) {
 	if op, err = g.Shutdown(ctx, target); err != nil || !op.Noop || a.count() != 1 {
 		t.Fatal(op, err)
 	}
-	a.set("/nodes/beta/qemu/101/status/start", fmt.Sprintf("%q", upid))
+	a.set("/nodes/beta/qemu/101/status/start", fmt.Sprintf("%q", strings.Replace(upid, "qmshutdown", "qmstart", 1)))
 	if _, err = g.Start(ctx, target); err != nil || a.count() != 2 {
 		t.Fatal(err)
 	}
@@ -131,6 +131,7 @@ func TestGuestLifecycle(t *testing.T) {
 	for _, path := range []string{"config", "status/current", "status/shutdown"} {
 		a.set("/nodes/beta/lxc/101/"+path, a.data["/nodes/beta/qemu/101/"+path])
 	}
+	a.set("/nodes/beta/lxc/101/status/shutdown", fmt.Sprintf("%q", strings.Replace(upid, "qmshutdown", "vzshutdown", 1)))
 	a.set("/nodes/beta/lxc/101/status/current", `{"status":"running"}`)
 	if _, err = g.Shutdown(ctx, target); err != nil || a.count() != 3 {
 		t.Fatal(err)
@@ -252,6 +253,42 @@ func TestSingleNodeInventoryAndConsole(t *testing.T) {
 	}
 	a.set("/cluster/config/nodes", `[{"node":"beta","quorum_votes":"1"}]`)
 	if _, err := n.Shutdown(t.Context(), target); err != nil || a.count() != 1 {
+		t.Fatal(err)
+	}
+}
+
+func TestGuestEvidenceRequiresCurrentUnambiguousIdentity(t *testing.T) {
+	a, p, target := fixture(t)
+	g := GuestAdapter{p}
+	for _, tc := range []struct{ resources, local string }{
+		{running, `{"status":"stopped"}`},
+		{running, `{"status":"running","vmid":102}`},
+		{stopped, `{"status":"stopped","lock":"migrate"}`},
+		{strings.TrimSuffix(stopped, "]") + `,{"node":"other","type":"qemu","vmid":101,"status":"running"}]`, `{"status":"stopped"}`},
+	} {
+		a.set("/cluster/resources", tc.resources)
+		a.set("/nodes/beta/qemu/101/status/current", tc.local)
+		ev, err := g.Observe(t.Context(), target)
+		if err == nil || ev.Trusted || ev.State == model.StateOff || ev.State == model.StateOn {
+			t.Fatal(tc, ev, err)
+		}
+	}
+	if a.count() != 0 {
+		t.Fatal("observation issued a command")
+	}
+}
+
+func TestMismatchedTaskCannotBeAdoptedOrRetried(t *testing.T) {
+	a, p, target := fixture(t)
+	g := GuestAdapter{p}
+	other := strings.Replace(upid, ":101:", ":102:", 1)
+	a.set("/nodes/beta/tasks", fmt.Sprintf(`[{"id":"101","type":"qmshutdown","upid":%q}]`, other))
+	if _, err := g.Shutdown(t.Context(), target); !IsBlocked(err) || a.count() != 0 {
+		t.Fatal(err)
+	}
+	a.set("/nodes/beta/tasks", "[]")
+	a.set("/nodes/beta/qemu/101/status/shutdown", fmt.Sprintf("%q", other))
+	if _, err := g.Shutdown(t.Context(), target); !errors.Is(err, adapters.ErrAmbiguous) || a.count() != 1 {
 		t.Fatal(err)
 	}
 }

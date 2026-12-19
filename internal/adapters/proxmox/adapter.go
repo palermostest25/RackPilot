@@ -85,6 +85,7 @@ func (a GuestAdapter) resolve(ctx context.Context, t adapters.Target) (*Client, 
 	if err != nil {
 		return c, nil, err
 	}
+	var match *Resource
 	for i := range res {
 		r := res[i]
 		if (r.Type == "qemu" || r.Type == "lxc") && r.VMID == t.System.VMID {
@@ -94,8 +95,14 @@ func (a GuestAdapter) resolve(ctx context.Context, t adapters.Target) (*Client, 
 			if !nodeRE.MatchString(r.Node) {
 				return c, nil, &BlockedError{"guest location unknown"}
 			}
-			return c, &r, nil
+			if match != nil {
+				return c, nil, &BlockedError{"duplicate VMID in cluster inventory; review guest location"}
+			}
+			match = &res[i]
 		}
+	}
+	if match != nil {
+		return c, match, nil
 	}
 	return c, nil, fmt.Errorf("guest %d not found in cluster (deleted or wrong integration?)", t.System.VMID)
 }
@@ -105,10 +112,13 @@ func (a GuestAdapter) resolve(ctx context.Context, t adapters.Target) (*Client, 
 func (a GuestAdapter) Observe(ctx context.Context, t adapters.Target) (model.Evidence, error) {
 	c, r, err := a.resolve(ctx, t)
 	if err != nil {
-		if r == nil && strings.Contains(err.Error(), "not found") {
+		return adapters.Ev(t, netx.APIAvailability(err), false, err.Error()), err
+	}
+	// A stale running row would skip morning startup and release dependents.
+	if r.Status == "running" || r.Status == "stopped" {
+		if err := verifyGuest(ctx, c, r); err != nil {
 			return adapters.Ev(t, model.StateUnknown, false, err.Error()), err
 		}
-		return adapters.Ev(t, model.StateUnreachable, false, err.Error()), err
 	}
 	detail := fmt.Sprintf("%s %d on node %s: %s", r.Type, r.VMID, r.Node, r.Status)
 	if r.Lock != "" {
@@ -116,9 +126,6 @@ func (a GuestAdapter) Observe(ctx context.Context, t adapters.Target) (model.Evi
 	}
 	switch r.Status {
 	case "stopped":
-		if err := verifyGuest(ctx, c, r); err != nil {
-			return adapters.Ev(t, model.StateUnknown, false, err.Error()), err
-		}
 		return adapters.Ev(t, model.StateOff, true, detail), nil
 	case "running":
 		return adapters.Ev(t, model.StateOn, true, detail), nil

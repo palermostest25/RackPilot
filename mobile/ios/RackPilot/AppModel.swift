@@ -20,8 +20,7 @@ final class AppModel: ObservableObject {
     @Published var lead = Store.leadMinutes {
         didSet {
             Store.leadMinutes = lead
-            UserDefaults.standard.removeObject(forKey: "alerted")
-            if let status { Alerts.schedule(status) }
+            if let current = Store.lastStatus { Alerts.schedule(current) }
         }
     }
     private var poller: Task<Void, Never>?
@@ -75,7 +74,7 @@ final class AppModel: ObservableObject {
     }
 
     func refresh(quiet: Bool = false) async {
-        guard Store.pairing != nil else { return }
+        guard Store.pairing != nil else { paired = false; status = nil; return }
         if !quiet { loading = true }
         let s = await Alerts.sync()
         loading = false
@@ -95,19 +94,26 @@ final class AppModel: ObservableObject {
     }
 
     func act(_ label: String, _ action: String, key: String, at: Date? = nil, minutes: Int? = nil, done: String) {
-        guard let p = Store.pairing else { return }
+        guard busy == nil, let p = Store.pairing else { return }
         busy = label
         Task {
             do {
                 let s = try await p.api.routine(action, key: key, at: at, minutes: minutes)
+                guard p == Store.pairing else { busy = nil; return }
                 Store.lastStatus = s
-                UserDefaults.standard.removeObject(forKey: "alerted")
-                Alerts.schedule(s)
+                Alerts.schedule(s, actionKey: key)
                 withAnimation(.snappy) { status = s }
                 updated = Date()
                 error = nil
                 toast = done
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
+            } catch let e as APIError where e.unauthorized {
+                if Store.pairing == p {
+                    Alerts.forget()
+                    paired = false
+                    status = nil
+                    error = e.message
+                }
             } catch {
                 toast = error.localizedDescription
                 UINotificationFeedbackGenerator().notificationOccurred(.error)
@@ -116,25 +122,28 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func pair(_ link: PairLink, trusted: Bool = false) {
+    func pair(_ link: PairLink, approvedPin: String? = nil) {
+        guard !paired, busy == nil else { return }
         busy = "pair"
         error = nil
         Task {
-            var pin = link.pin
+            let pin = approvedPin ?? link.pin
             // Typed by hand: show the certificate so the owner can compare it.
-            if pin == nil, link.url.hasPrefix("https://"), !trusted {
+            if pin == nil, link.url.hasPrefix("https://") {
                 if !(await API.systemTrusted(link.url)), let presented = await API.presentedPin(link.url) {
                     trust = TrustPrompt(link: link, fingerprint: presented)
                     busy = nil
                     return
                 }
             }
-            if trusted { pin = trust?.fingerprint }
             trust = nil
             do {
                 let token = try await API(base: link.url, token: nil, pin: pin).pair(code: link.code, name: UIDevice.current.name)
                 Store.pairing = Pairing(url: link.url, token: token, pin: pin)
-                Store.lastResult = ""
+                guard Store.pairing?.token == token else {
+                    await API(base: link.url, token: token, pin: pin).unpair()
+                    throw APIError(message: "Could not save this pairing in Keychain.")
+                }
                 withAnimation(.smooth) { paired = true }
                 toast = "Paired with RackPilot"
                 _ = await Alerts.requestPermission()
@@ -150,14 +159,15 @@ final class AppModel: ObservableObject {
     func unpair() {
         let p = Store.pairing
         Task {
-            await p?.api.unpair()
-            Store.pairing = nil
-            UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
+            Alerts.forget()
             poller?.cancel()
             withAnimation(.smooth) {
                 paired = false
                 status = nil
+                updated = nil
+                toast = nil
             }
+            await p?.api.unpair()
         }
     }
 }

@@ -78,7 +78,6 @@ func (s *Service) persist(ctx context.Context, d model.Domain, j journal, now ti
 	s.journals[d.ID] = j
 	s.mu.Lock()
 	s.states[d.ID] = j.DomainState
-	s.blocked[d.ID] = d.Policy.SuppressSchedules && len(d.UPS) > 0 && j.State != engine.OSOnline
 	s.mu.Unlock()
 	return nil
 }
@@ -106,25 +105,33 @@ func (s *Service) load(ctx context.Context, id string) (journal, error) {
 func (s *Service) advance(ctx context.Context, now time.Time) error {
 	domains, err := store.List[model.Domain](ctx, s.st, store.KindDomain)
 	if err != nil {
+		s.mu.Lock()
+		clear(s.domains)
+		s.mu.Unlock()
 		return err
 	}
 	var first error
-	seen := map[string]bool{}
+	valid := make(map[string]model.Domain, len(domains))
 	for _, d := range domains {
-		seen[d.ID] = true
-		if err = s.step(ctx, d, now); err != nil && first == nil {
-			first = err
+		if err = s.step(ctx, d, now); err != nil {
+			if first == nil {
+				first = err
+			}
+			continue
+		}
+		valid[d.ID] = d
+	}
+	s.mu.Lock()
+	s.domains = valid
+	if first == nil {
+		for id := range s.states {
+			if _, ok := valid[id]; !ok {
+				delete(s.journals, id)
+				delete(s.states, id)
+			}
 		}
 	}
-	for id := range s.journals {
-		if !seen[id] {
-			delete(s.journals, id)
-			s.mu.Lock()
-			delete(s.states, id)
-			delete(s.blocked, id)
-			s.mu.Unlock()
-		}
-	}
+	s.mu.Unlock()
 	return first
 }
 func (s *Service) step(ctx context.Context, d model.Domain, now time.Time) error {
@@ -147,7 +154,6 @@ func (s *Service) step(ctx context.Context, d model.Domain, now time.Time) error
 		shown.State = engine.OSUnknown
 		s.mu.Lock()
 		s.states[d.ID] = shown
-		s.blocked[d.ID] = d.Policy.SuppressSchedules && len(d.UPS) > 0
 		s.mu.Unlock()
 		return nil
 	}
@@ -165,6 +171,7 @@ func (s *Service) step(ctx context.Context, d model.Domain, now time.Time) error
 			return e
 		}
 		if existing != nil {
+			j.Snapshot = existing.Meta.Snapshot
 			j.attach(existing.ID)
 		} else {
 			j.State = engine.OSBlocked
@@ -256,7 +263,7 @@ func (s *Service) step(ctx context.Context, d model.Domain, now time.Time) error
 		j = journal{DomainState: engine.DomainState{DomainID: d.ID, State: j.State, Since: j.Since, Flaps: j.Flaps}}
 	}
 	_, warm := s.journals[d.ID]
-	if !reflect.DeepEqual(cur, j) || !warm || s.Suppressed(d.ID) != (d.Policy.SuppressSchedules && len(d.UPS) > 0 && j.State != engine.OSOnline) {
+	if !reflect.DeepEqual(cur, j) || !warm {
 		if err = s.persist(ctx, d, j, now); err != nil {
 			return err
 		}
@@ -309,7 +316,7 @@ func (s *Service) issue(ctx context.Context, d model.Domain, j *journal, e engin
 	}
 	ids := inv.Expand(model.Targets{Domains: []string{d.ID}})
 	spec := engine.JobSpec{Targets: ids, Kind: "shutdown", Reason: e.Message, RequestedBy: "power", Priority: engine.PrioOutage, OccurrenceKey: j.key(), Meta: engine.JobMeta{DomainID: d.ID, Expedite: e.Expedite}, PlanOpts: engine.PlanOptions{Kind: "outage"}}
-	if j.Snapshot == nil {
+	if j.Snapshot == nil && e.Kind != engine.EffStartRecovery {
 		j.Snapshot = s.ex.Obs.States(ids)
 	}
 	spec.Meta.Snapshot = j.Snapshot
@@ -325,7 +332,11 @@ func (s *Service) issue(ctx context.Context, d model.Domain, j *journal, e engin
 		spec.Meta.ParentJobID = j.JobID
 		spec.Targets = engine.RestoreSet(inv, ids, j.Snapshot, d.Policy.RecoveryMode, d.Policy.RecoveryList)
 		if d.Policy.OutletCut && d.Policy.RecoveryMode != "remain_off" {
-			spec.Outlets = recoveryOutlets(inv, d.ID)
+			down, err := engine.LoadJob(ctx, s.st, j.JobID)
+			if err != nil {
+				return nil, err
+			}
+			spec.Outlets = recoveryOutlets(inv, d.ID, down, spec.Targets)
 		}
 		for _, id := range spec.Targets {
 			if inv.Systems[id].DomainID != d.ID {
@@ -336,13 +347,30 @@ func (s *Service) issue(ctx context.Context, d model.Domain, j *journal, e engin
 	return s.ex.Create(ctx, spec)
 }
 
-// recoveryOutlets lists the domain outlets an outage shutdown may have cut.
-// Switching on an outlet that is already on sends nothing.
-func recoveryOutlets(inv *engine.Inventory, domainID string) []string {
+// Recovery may only energize feeds recorded as cut by this outage.
+// An unrelated outlet may be deliberately off for an overnight schedule.
+func recoveryOutlets(inv *engine.Inventory, domainID string, down *engine.Job, targets []string) []string {
+	if down.DryRun || down.Kind != "shutdown" || down.State != engine.JobCompleted || down.Meta.DomainID != domainID || !down.Meta.OutletCut {
+		return nil
+	}
+	selected := make(map[string]bool, len(targets))
+	for _, id := range targets {
+		selected[id] = true
+	}
 	var out []string
-	for id, o := range inv.Outlets {
-		if o.DomainID == domainID && o.Commissioned && o.CutEnabled && !o.AlwaysOn && len(inv.LoadsOn(id)) > 0 {
-			out = append(out, id)
+	for _, step := range down.Steps {
+		if step.Action != engine.ActOutletOff || step.State != engine.StepDone || step.Op.Noop {
+			continue
+		}
+		o := inv.Outlets[step.SystemID]
+		if o.DomainID != domainID || !o.Commissioned || !o.CutEnabled || o.AlwaysOn {
+			continue
+		}
+		for _, load := range inv.LoadsOn(o.ID) {
+			if selected[load] {
+				out = append(out, o.ID)
+				break
+			}
 		}
 	}
 	sort.Strings(out)

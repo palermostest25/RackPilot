@@ -5,6 +5,9 @@ package shelly_test
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/palermostest25/RackPilot/internal/adapters/shelly"
@@ -30,7 +33,7 @@ func TestShellyDigestInfoSwitch(t *testing.T) {
 		t.Fatalf("%+v %v", i, err)
 	}
 	st, err := c.Status(ctx, 0)
-	if err != nil || !st.Output || st.PowerW != 37.5 {
+	if err != nil || !st.Output || !st.Metered || st.PowerW != 37.5 {
 		t.Fatalf("%+v %v", st, err)
 	}
 	if err := c.Switch(ctx, 0, false); err != nil || d.On() {
@@ -53,5 +56,33 @@ func TestShellyNoAuth(t *testing.T) {
 	c, _ := shelly.New(ctx, d.Addr(), "")
 	if err := c.Switch(ctx, 0, true); err != nil || !d.On() {
 		t.Fatalf("on: %v", err)
+	}
+}
+
+func TestSwitchEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		body           string
+		valid, metered bool
+	}{
+		{`{"id":1,"result":{"id":0,"output":false,"apower":0}}`, true, true},
+		{`{"id":1,"result":{"id":0,"output":false}}`, true, false},
+		{`{"id":1,"result":{"id":0,"output":false,"apower":-1}}`, true, false},
+		{`{"id":1,"result":{"id":0,"apower":0}}`, false, false},
+		{`{"id":1,"result":{"id":1,"output":false}}`, false, false},
+		{`{"id":2,"result":{"id":0,"output":false}}`, false, false},
+		{`{"id":1,"result":null}`, false, false},
+	} {
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, tc.body) }))
+		c, err := shelly.New(t.Context(), s.Listener.Addr().String(), "")
+		if err != nil {
+			s.Close()
+			t.Fatal(err)
+		}
+		st, err := c.Status(t.Context(), 0)
+		c.Close()
+		s.Close()
+		if (err == nil) != tc.valid || st.Metered != tc.metered {
+			t.Fatal(tc, st, err)
+		}
 	}
 }

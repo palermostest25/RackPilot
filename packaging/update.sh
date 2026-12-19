@@ -11,7 +11,16 @@ request=/run/rackpilot/update-request
 state=/run/rackpilot-updater
 
 tag=''
-status() { echo "$tag $1 ${2:-}" >"$state/status.new"; mv -f "$state/status.new" "$state/status"; echo "RackPilot update $tag: $1 ${2:-}"; }
+# The EXIT trap runs after main returns, outside its local scope.
+tmp=''
+phase=''
+cleanup() {
+  if [[ $phase == running ]]; then
+    status failed 'updater interrupted, check journalctl -u rackpilot-update'
+  fi
+  if [[ -n $tmp ]]; then rm -rf "$tmp"; fi
+}
+status() { phase=$1; echo "$tag $1 ${2:-}" >"$state/status.new"; mv -f "$state/status.new" "$state/status"; echo "RackPilot update $tag: $1 ${2:-}"; }
 # report_install maps the installer's exit code to the status the UI shows.
 # Exit 3 means the new version is running and only the read-only root of a
 # PiKVM could not be restored.
@@ -28,7 +37,7 @@ report_install() {
 main() {
   install -d -m 0755 "$state"
   [[ -f $request ]] || exit 0
-  local arch tmp bundle
+  local arch bundle
   tag=$(head -c 32 "$request" | tr -d '\r\n')
   # Consume the request first so a failure can never loop.
   rm -f "$request"
@@ -43,9 +52,9 @@ main() {
     aarch64/32 | armv7l/32 | armv8l/32) arch=armv7 ;;
     *) status failed "unsupported platform $(uname -m)"; exit 1 ;;
   esac
+  trap cleanup EXIT
   status running "downloading rackpilot-linux-$arch.tar.gz"
   tmp=$(mktemp -d)
-  trap 'rm -rf "$tmp"' EXIT
   bundle=rackpilot-linux-$arch.tar.gz
   if ! curl -fsSL --retry 3 --max-time 600 -o "$tmp/$bundle" "$repo/$tag/$bundle" ||
     ! curl -fsSL --retry 3 --max-time 60 -o "$tmp/SHA256SUMS" "$repo/$tag/SHA256SUMS"; then

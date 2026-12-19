@@ -4,6 +4,7 @@ package engine
 
 import (
 	"context"
+	"maps"
 
 	"github.com/palermostest25/RackPilot/internal/model"
 )
@@ -12,6 +13,15 @@ import (
 // The clock decides when to run. Only the recorded shutdown decides what to start.
 func pairedStartup(inv *Inventory, down *Job, cfg Config) JobSpec {
 	m := down.Meta
+	m.Snapshot = maps.Clone(m.Snapshot)
+	if m.Snapshot == nil {
+		m.Snapshot = make(map[string]model.PowerState)
+	}
+	for _, st := range down.Steps {
+		if st.Action == ActShutdown {
+			m.Snapshot[st.SystemID] = beforeShutdown(st, down.Meta)
+		}
+	}
 	wake := JobSpec{Kind: "startup", Priority: PrioScheduled, PlanOpts: PlanOptions{Kind: "scheduled"},
 		Meta: JobMeta{ParentJobID: down.ID, ScheduleID: m.ScheduleID, ScheduleHash: m.ScheduleHash, TestRun: m.TestRun, Snapshot: m.Snapshot, MaxParallel: 2, StaggerSec: 20}}
 	if m.TestRun {
@@ -47,6 +57,15 @@ func pairedStartup(inv *Inventory, down *Job, cfg Config) JobSpec {
 	return wake
 }
 
+// Prefer positive observations made at dispatch over the warning-time cache.
+func beforeShutdown(st Step, m JobMeta) model.PowerState {
+	switch st.Before {
+	case model.StateReady, model.StateOn, model.StateBooting, model.StateOff:
+		return st.Before
+	}
+	return m.Snapshot[st.SystemID]
+}
+
 func stoppedByController(st Step) bool {
 	return st.Action == ActShutdown && (st.State == StepDone || st.State == StepDoneUnverified) && st.Attempts > 0 && !st.Op.Noop && st.Evidence.Source != "operator"
 }
@@ -73,7 +92,7 @@ func (e *Executor) blockedGuestRecovery(ctx context.Context, inv *Inventory, met
 	recoverable := map[string]bool{}
 	for _, st := range down.Steps {
 		sys := inv.Systems[st.SystemID]
-		before := down.Meta.Snapshot[st.SystemID]
+		before := beforeShutdown(st, down.Meta)
 		if sys.Kind == model.KindGuest && blocked[sys.ParentID] && sys.RestorePolicy != "never" && (before == model.StateOn || before == model.StateReady) && stoppedByController(st) && st.State == StepDone && st.Method == string(model.MProxmoxGuest) && !st.IssuedAt.IsZero() {
 			recoverable[st.SystemID] = true
 		}

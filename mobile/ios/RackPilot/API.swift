@@ -10,7 +10,7 @@ struct APIError: LocalizedError {
 
 /// Trusts a controller's self-signed certificate only when its SHA-256 matches
 /// the pin from pairing. Without a pin the system trust store decides.
-final class PinDelegate: NSObject, URLSessionDelegate {
+final class PinDelegate: NSObject, URLSessionTaskDelegate {
     let pin: String?
     /// Filled when capturing a certificate for manual pairing.
     var presented: String?
@@ -19,6 +19,11 @@ final class PinDelegate: NSObject, URLSessionDelegate {
     init(pin: String?, capture: Bool = false) {
         self.pin = pin
         self.capture = capture
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 
     func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
@@ -87,7 +92,7 @@ struct API {
 
     func pair(code: String, name: String) async throws -> String {
         let data = try await call("POST", "pair", ["code": code, "name": name, "platform": "ios"])
-        guard let token = (try JSONSerialization.jsonObject(with: data) as? [String: Any])?["token"] as? String else {
+        guard let token = (try JSONSerialization.jsonObject(with: data) as? [String: Any])?["token"] as? String, !token.isEmpty else {
             throw APIError(message: "Unexpected answer from RackPilot")
         }
         return token

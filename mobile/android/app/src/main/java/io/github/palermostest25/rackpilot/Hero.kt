@@ -58,7 +58,7 @@ fun Instant.day(zone: ZoneId, now: Instant = Instant.now()): String {
     val today = now.atZone(zone).toLocalDate()
     // Within the coming night (evening to early morning) reads as tonight.
     val hour = atZone(zone).hour
-    if (isAfter(now) && Duration.between(now, this).toHours() < 12 && (hour >= 17 || hour < 6)) return "Tonight"
+    if (d == today.plusDays(1) && now.atZone(zone).hour >= 17 && hour < 6) return "Tonight"
     return when (d) {
         today -> if (isAfter(now) && atZone(zone).hour >= 17) "Tonight" else "Today"
         today.plusDays(1) -> "Tomorrow"
@@ -80,3 +80,8 @@ fun Duration.human(): String {
 }
 
 fun Ups.runtimeText(): String? = runtimeS?.let { Duration.ofSeconds(it.toLong()).human() }
+
+val Hero.Scheduled.tag get() = "$key@${at.epochSecond}"
+
+fun Status.reminder(lead: Int, now: Instant): Hero.Scheduled? =
+    (hero(now) as? Hero.Scheduled)?.takeIf { alerts.warning && lead > 0 && it.at.isAfter(now) }

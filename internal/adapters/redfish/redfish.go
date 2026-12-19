@@ -182,7 +182,7 @@ func (Adapter) Observe(ctx context.Context, t adapters.Target) (model.Evidence, 
 	defer c.hc.CloseIdleConnections()
 	s, _, err := c.system(ctx, t.Param("system_path"))
 	if err != nil {
-		return adapters.Ev(t, model.StateUnreachable, false, "BMC: "+err.Error()), err
+		return adapters.Ev(t, netx.APIAvailability(err), false, "BMC: "+err.Error()), err
 	}
 	switch s.PowerState {
 	case "On":

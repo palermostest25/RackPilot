@@ -168,8 +168,16 @@ func (s *Service) route(ctx context.Context, e events.Event, out chan<- task) {
 		return
 	}
 	now := time.Now().In(s.cfg.Location())
+	var checked, allow bool
 	for _, n := range channels {
-		if !matches(n, e, now) || !s.inGroup(ctx, n.Params["group"], e) {
+		if !matches(n, e, now) {
+			continue
+		}
+		if n.Type == "ntfy" && !checked {
+			allow = s.routeNtfy(ctx, e)
+			checked = true
+		}
+		if (n.Type == "ntfy" && !allow) || !s.inGroup(ctx, n.Params["group"], e) {
 			continue
 		}
 		var recent bool
@@ -270,12 +278,26 @@ func (s *Service) publish(ctx context.Context, n model.Notifier, e events.Event)
 	switch e.Category {
 	case "schedule.warning":
 		j, err := engine.LoadJob(ctx, s.st, e.JobID)
+		if err == nil && j.Meta.TestRun && j.Kind == "shutdown" && j.State == engine.JobPending && time.Now().Before(j.NotBefore) && !j.DryRun {
+			msg = "Live shutdown test at " + j.NotBefore.In(s.cfg.Location()).Format("15:04 MST") + " · automatic startup ten minutes after shutdown"
+			break
+		}
 		if err != nil || !eligible(j, time.Now()) {
 			return errChanged
 		}
 		msg = fmt.Sprintf("Shutdown in %.0f min at %s · %d plan steps", time.Until(j.NotBefore).Minutes(), j.NotBefore.In(s.cfg.Location()).Format("15:04 MST"), len(j.Steps))
 		if j.DryRun {
 			msg = "Dry run · " + msg
+		}
+	case "job.completed":
+		if j, err := engine.LoadJob(ctx, s.st, e.JobID); err == nil && !j.DryRun && (j.Kind == "shutdown" || j.Kind == "startup") {
+			msg = map[string]string{"startup": "Startup", "shutdown": "Shutdown"}[j.Kind] + " plan completed at " + e.TS.In(s.cfg.Location()).Format("15:04 MST")
+			for _, step := range j.Steps {
+				if step.State == "done_unverified" {
+					msg += " · some power states unverified"
+					break
+				}
+			}
 		}
 	case "summary.daily":
 		msg = e.Message

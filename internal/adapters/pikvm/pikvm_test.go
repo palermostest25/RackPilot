@@ -116,7 +116,7 @@ func TestDisabledATXAndBadCredentials(t *testing.T) {
 		t.Fatal(res, err)
 	}
 	target.Secret = func(context.Context) (string, error) { return "wrong", nil }
-	if ev, err := (Adapter{}).Observe(context.Background(), target); err == nil || ev.State == model.StateOff {
+	if ev, err := (Adapter{}).Observe(context.Background(), target); err == nil || ev.State != model.StateUnknown {
 		t.Fatal(ev, err)
 	}
 }

@@ -85,13 +85,15 @@ type Observation struct {
 func Combine(id string, ev []model.Evidence, now time.Time) Observation {
 	o := Observation{SystemID: id, State: model.StateUnknown, At: now, Evidence: ev}
 	var trusted []model.Evidence
-	anyOn, allUnreach, n := false, true, 0
+	anyOn, uncertain, allUnreach, n := false, false, true, 0
 	for _, e := range ev {
 		if e.SystemID != "" && e.SystemID != id {
 			continue
 		}
-		if e.State == model.StateUnknown && e.Detail != "" && !e.Trusted {
-			continue // methods that cannot observe
+		// Unsupported methods are filtered by Observe. A real observer error
+		// (including an authentication failure) is never proof of silence.
+		if e.State == model.StateUnknown || e.State == "" {
+			uncertain = true
 		}
 		n++
 		if e.Trusted && e.State != model.StateUnknown && e.State != model.StateUnreachable {
@@ -115,6 +117,10 @@ func Combine(id string, ev []model.Evidence, now time.Time) Observation {
 		}
 		if st == model.StateOff && anyOn {
 			o.Summary = "off indication conflicts with a live system response"
+			return o
+		}
+		if st == model.StateOff && uncertain {
+			o.Summary = "off indication could not be reconciled with an observer error"
 			return o
 		}
 		o.At = trusted[0].At
@@ -152,6 +158,7 @@ func (ob *Observer) Observe(ctx context.Context, inv *Inventory, s model.System)
 		}
 		a, err := ob.Reg.Get(m.Type)
 		if err != nil {
+			ev = append(ev, model.Evidence{SystemID: s.ID, State: model.StateUnknown, Detail: "observer unavailable"})
 			continue
 		}
 		cctx, cancel := context.WithTimeout(ctx, to)
@@ -162,7 +169,7 @@ func (ob *Observer) Observe(ctx context.Context, inv *Inventory, s model.System)
 		}
 		if err != nil || (e.SystemID != "" && e.SystemID != s.ID) {
 			e.Trusted = false
-			if e.State != model.StateUnreachable {
+			if e.State != model.StateUnreachable || (e.SystemID != "" && e.SystemID != s.ID) {
 				e.State = model.StateUnknown
 			}
 		}

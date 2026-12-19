@@ -3,8 +3,11 @@ package server
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -109,4 +112,69 @@ func TestUpdateNeedsInstallerAndReleaseTag(t *testing.T) {
 	}
 	a.version = "dev"
 	a.autoUpdate(context.Background()) // must not panic or write anywhere
+}
+
+func TestInstallRequiresFreshNewerRelease(t *testing.T) {
+	oldStatus := updaterStatus
+	updaterStatus = filepath.Join(t.TempDir(), "status")
+	t.Cleanup(func() { updaterStatus = oldStatus })
+	// The demo fixture has no background release checks.
+	fixture := rig(t, true).a
+	for _, tc := range []struct {
+		response string
+		install  bool
+	}{
+		{"", false},
+		{"dev", false},
+		{"v0.4.1", false},
+		{"v0.4.2", false},
+		{"v0.4.4", true},
+	} {
+		t.Run("feed-"+tc.response, func(t *testing.T) {
+			feed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.response == "" {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				w.Write([]byte(`{"tag_name":"` + tc.response + `"}`))
+			}))
+			t.Cleanup(feed.Close)
+			latestURL = feed.URL
+			t.Cleanup(func() { latestURL = "" })
+			a := &App{st: fixture.st, bus: fixture.bus, cfg: fixture.cfg, version: "v0.4.2"}
+			a.latest.Store("v0.4.3")
+			t.Setenv("RUNTIME_DIRECTORY", t.TempDir())
+			req := httptest.NewRequest("POST", "/", strings.NewReader(`{"action":"install"}`))
+			_, err := a.update(req, user{})
+			if (err == nil) != tc.install {
+				t.Fatalf("install = %v, error = %v", tc.install, err)
+			}
+			want := ""
+			if tc.install {
+				want = tc.response + "\n"
+			}
+			if got := requested(t, requestPath()); got != want {
+				t.Fatalf("request = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestUpdateDoesNotReplacePendingRequest(t *testing.T) {
+	a, path := updateRig(t)
+	if err := a.requestUpdate("v0.4.3"); err != nil {
+		t.Fatal(err)
+	}
+	if a.requestUpdate("v0.4.4") == nil || requested(t, path) != "v0.4.3\n" {
+		t.Fatal("replaced pending request")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(updaterStatus, []byte("v0.4.3 running installing\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if a.requestUpdate("v0.4.4") == nil || requested(t, path) != "" {
+		t.Fatal("queued a second upgrade while installing")
+	}
 }

@@ -124,8 +124,8 @@ fun PairScreen(model: Model, ui: UiState) {
                         modifier = Modifier.fillMaxWidth(), colors = fieldColors(),
                     )
                     Button(
-                        onClick = { model.pair(PairLink(url.trimEnd('/'), code, null)) },
-                        enabled = !busy && code.replace("-", "").length == 8 && (url.startsWith("https://") || url.startsWith("http://")) && url.length > 9,
+                        onClick = { scanError = null; model.pair(PairLink(url.trimEnd('/'), code, null)) },
+                        enabled = !busy && code.replace("-", "").length == 8 && PairLink.validAddress(url),
                         modifier = Modifier.fillMaxWidth().height(54.dp), shape = RoundedCornerShape(18.dp),
                     ) { Text("Pair") }
                 }

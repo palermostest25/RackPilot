@@ -138,7 +138,7 @@ func TestUnreachableIsNotOff(t *testing.T) {
 	b.fail = true
 	b.mu.Unlock()
 	ev, err := Adapter{}.Observe(t.Context(), target)
-	if err == nil || ev.State == model.StateOff || ev.Trusted {
+	if err == nil || ev.State != model.StateUnknown || ev.Trusted {
 		t.Fatal("BMC error reported as trusted off", ev, err)
 	}
 }

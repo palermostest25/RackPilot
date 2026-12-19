@@ -36,6 +36,29 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual(try Status.decode(s.encoded()!), s)
     }
 
+    func testRoutesAndScheduledDelivery() throws {
+        let s = try status(#"{"alerts":{"shutdown":false,"failure":false},"last":{"id":"j","kind":"shutdown","state":"completed"}}"#)
+        var job = try XCTUnwrap(s.last)
+        XCTAssertTrue(try status("{}").routes.allows(job))
+        XCTAssertFalse(s.routes.allows(job))
+        job.kind = "startup"
+        XCTAssertTrue(s.routes.allows(job))
+        job.state = "blocked"
+        XCTAssertFalse(s.routes.allows(job))
+        XCTAssertTrue(AlertRoutes().allows(job))
+        job.dryRun = true
+        XCTAssertFalse(AlertRoutes().allows(job))
+        XCTAssertEqual(try Status.decode(XCTUnwrap(s.encoded())), s)
+        let now = Date()
+        XCTAssertTrue(Alerts.alreadyAlerted(tag: "k", delivered: nil, scheduled: "k", fire: now, now: now))
+        XCTAssertFalse(Alerts.alreadyAlerted(tag: "k", delivered: nil, scheduled: "k", fire: now.addingTimeInterval(60), now: now))
+        XCTAssertFalse(Alerts.alreadyAlerted(tag: "new", delivered: "old", scheduled: "old", fire: now, now: now))
+        XCTAssertTrue(Alerts.alreadyAlerted(tag: "k", delivered: "k", scheduled: nil, fire: nil, now: now))
+        XCTAssertNil(PairLink.parse("rackpilot://pair?u=https://example.invalid&c=ABCD-EFGH&p=short"))
+        XCTAssertFalse(PairLink.validAddress("https://user@example.invalid"))
+        XCTAssertFalse(PairLink.validAddress("https://example.invalid/?query"))
+    }
+
     func testTimes() {
         let now = parseTime("2026-12-19T13:00:00Z")! // 21:00 Perth
         XCTAssertEqual(nextAt(hour: 21, minute: 30, zone: perth, now: now), parseTime("2026-12-19T13:30:00Z"))
@@ -43,6 +66,8 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual(human(112 * 60), "1 h 52 min")
         XCTAssertEqual(human(20), "under a minute")
         XCTAssertEqual(parseTime("2026-12-19T16:06:00Z")!.day(perth, now: now), "Tonight")
+        XCTAssertEqual(parseTime("2026-12-19T17:00:00Z")!.day(perth, now: parseTime("2026-12-19T16:30:00Z")!), "Today")
+        XCTAssertEqual(parseTime("2026-12-19T22:00:00Z")!.day(perth, now: now), "Tomorrow")
         XCTAssertEqual(parseTime("2026-12-19T02:00:00Z")!.day(perth, now: now), "Today")
     }
 }

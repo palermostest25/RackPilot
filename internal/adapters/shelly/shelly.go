@@ -40,9 +40,10 @@ type Info struct {
 
 // Status is the subset of Switch.GetStatus RackPilot uses.
 type Status struct {
-	Output bool    `json:"output"`
-	PowerW float64 `json:"apower"`
-	Energy struct {
+	Output  bool    `json:"output"`
+	Metered bool    `json:"-"`
+	PowerW  float64 `json:"apower"`
+	Energy  struct {
 		TotalWh float64 `json:"total"`
 	} `json:"aenergy"`
 }
@@ -151,6 +152,7 @@ func (c *Client) call(ctx context.Context, method string, params any, out any) e
 		return fmt.Errorf("Shelly request failed (HTTP %d)", resp.StatusCode)
 	}
 	var env struct {
+		ID     int             `json:"id"`
 		Result json.RawMessage `json:"result"`
 		Error  *struct {
 			Code    int    `json:"code"`
@@ -162,6 +164,9 @@ func (c *Client) call(ctx context.Context, method string, params any, out any) e
 	}
 	if env.Error != nil {
 		return fmt.Errorf("Shelly refused %s (error %d)", method, env.Error.Code)
+	}
+	if env.ID != c.id || len(env.Result) == 0 || string(env.Result) == "null" {
+		return errors.New("missing or mismatched Shelly response")
 	}
 	if out != nil {
 		if json.Unmarshal(env.Result, out) != nil {
@@ -188,9 +193,25 @@ func (c *Client) Info(ctx context.Context) (Info, error) {
 
 // Status reads one switch channel.
 func (c *Client) Status(ctx context.Context, channel int) (Status, error) {
-	var s Status
-	err := c.call(ctx, "Switch.GetStatus", map[string]any{"id": channel}, &s)
-	return s, err
+	var r struct {
+		ID     *int     `json:"id"`
+		Output *bool    `json:"output"`
+		PowerW *float64 `json:"apower"`
+		Energy struct {
+			TotalWh float64 `json:"total"`
+		} `json:"aenergy"`
+	}
+	if err := c.call(ctx, "Switch.GetStatus", map[string]any{"id": channel}, &r); err != nil {
+		return Status{}, err
+	}
+	if r.ID == nil || *r.ID != channel || r.Output == nil {
+		return Status{}, errors.New("missing or mismatched Shelly switch status")
+	}
+	s := Status{Output: *r.Output, Energy: r.Energy}
+	if r.PowerW != nil && *r.PowerW >= 0 {
+		s.Metered, s.PowerW = true, *r.PowerW
+	}
+	return s, nil
 }
 
 // Switch turns one channel on or off.

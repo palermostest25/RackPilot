@@ -40,3 +40,22 @@ export function jobResult(job: any) {
     parts.push(guests.length + (guests.length === 1 ? " guest" : " guests"));
   return parts.join(" · ") || job.summary;
 }
+
+export function currentState(data: any, id: string) {
+  const obs = data.observations[id];
+  const age = Date.now() - Date.parse(obs?.at);
+  const limit = Math.max(
+    60,
+    2 * (data.settings["telemetry.inventory_poll_sec"] || 30),
+  );
+  if (obs?.state === "off" && obs.trusted === false) return "unknown";
+  return age >= -5000 && age <= limit * 1000 ? obs.state : "unknown";
+}
+
+export function remainingDelay(data: any, job: any) {
+  const limit =
+    data.settings["scheduler.max_delay_min"] - (job.meta?.delayed_min ?? 0);
+  if (!job.meta?.wake_at) return limit;
+  const window = Date.parse(job.meta.wake_at) - Date.parse(job.not_before);
+  return Math.min(limit, Math.ceil(window / 60000) - 1);
+}

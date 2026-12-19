@@ -44,8 +44,7 @@ func TestValidateRefusesPublicTargets(t *testing.T) {
 		{"192.168.50.255", 70000, 3, false},
 		{"192.168.50.255", 9, 11, false},
 	} {
-		if err := Send("02:00:5e:10:00:01", tc.ip, tc.port, tc.repeat); (err == nil) != tc.ok && (tc.ok || err == nil) {
-			// Valid targets may still fail to dial in a sandbox; only refusals matter.
+		if err := Validate(tc.ip, tc.port, tc.repeat); (err == nil) != tc.ok {
 			t.Errorf("%+v: %v", tc, err)
 		}
 	}

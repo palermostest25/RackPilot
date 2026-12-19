@@ -18,12 +18,15 @@ func TestLocalPulse(t *testing.T) {
 	ctx := t.Context()
 	target := adapters.Target{Method: model.Method{Type: model.MRelay, Commissioned: true, Params: map[string]string{"pin": "3", "channel": "Storage"}}}
 	calls := 0
-	fail := false
+	fail, duplicate := false, false
 	a := Adapter{transport: transport(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Host != "127.0.0.1:8788" {
 			t.Fatal("wrong destination")
 		}
 		body := `{"connected":true,"firmware":"RELAYCTL_V2 UNO D2-D12","channels":[{"pin":3,"name":"Storage","enabled":true,"momentary_ms":500}]}`
+		if duplicate {
+			body = strings.Replace(body, "]}", `,{"pin":3,"name":"Other","enabled":true,"momentary_ms":500}]}`, 1)
+		}
 		if r.Method == "POST" {
 			calls++
 			b, _ := io.ReadAll(r.Body)
@@ -51,6 +54,11 @@ func TestLocalPulse(t *testing.T) {
 		t.Fatal("wrong channel")
 	}
 	target.Method.Params["channel"] = "Storage"
+	duplicate = true
+	if op, err := a.Start(ctx, target); err == nil || !op.NoRetry || calls != 0 {
+		t.Fatal("pressed ambiguous pin")
+	}
+	duplicate = false
 	if op, err := a.Start(ctx, target); err != nil || !op.NoRetry || calls != 1 {
 		t.Fatal(err)
 	}

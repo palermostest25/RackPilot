@@ -67,6 +67,7 @@ struct HomeView: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
                 .task(id: t) {
                     try? await Task.sleep(for: .seconds(2.5))
+                    guard !Task.isCancelled else { return }
                     withAnimation { model.toast = nil }
                 }
         }
@@ -141,7 +142,7 @@ struct HeroCard: View {
                         .font(.system(size: 76, weight: .semibold, design: .rounded))
                         .monospacedDigit()
                         .contentTransition(.numericText())
-                    Text("in " + human(at.timeIntervalSince(now)))
+                    Text(at > now ? "in " + human(at.timeIntervalSince(now)) : "Waiting for an update")
                         .font(.title2.weight(.semibold)).monospacedDigit()
                         .contentTransition(.numericText())
                     HStack(spacing: 8) {
@@ -159,14 +160,14 @@ struct HeroCard: View {
                     Text("\(done) of \(total) steps" + (dryRun ? " · dry run" : "")).foregroundStyle(.white.opacity(0.75))
                 case let .wakingUp(done, total):
                     Image(systemName: "sun.max.fill").font(.title2)
-                    Text("Good morning").font(.system(size: 40, weight: .semibold, design: .rounded))
+                    Text("Starting up").font(.system(size: 40, weight: .semibold, design: .rounded))
                     ProgressView(value: Double(done), total: Double(max(total, 1))).tint(.white)
                     Text("Starting hosts · \(done) of \(total) steps").foregroundStyle(.white.opacity(0.75))
                 case let .asleep(since, wake):
                     Image(systemName: "moon.fill").font(.title2).foregroundStyle(Color.moon)
                     Text("Asleep").font(.system(size: 64, weight: .semibold, design: .rounded))
                     if let wake {
-                        Text("Wakes at \(wake.clock(zone)) · in \(human(wake.timeIntervalSince(now)))").font(.headline).monospacedDigit()
+                        Text(wake > now ? "Wakes at \(wake.clock(zone)) · in \(human(wake.timeIntervalSince(now)))" : "Waiting for wake status").font(.headline).monospacedDigit()
                     }
                     if let since { Text("Off since \(since.clock(zone))").foregroundStyle(.white.opacity(0.7)) }
                 case let .needsAttention(summary):
@@ -215,7 +216,7 @@ struct HoldButton: View {
     var action: () -> Void
     @State private var progress: CGFloat = 0
     @State private var holding = false
-    @State private var fired = 0
+    @State private var confirm = false
 
     var body: some View {
         ZStack(alignment: .leading) {
@@ -233,7 +234,6 @@ struct HoldButton: View {
         .scaleEffect(1 - 0.03 * progress)
         .contentShape(Rectangle())
         .onLongPressGesture(minimumDuration: 1.2, maximumDistance: 40) {
-            fired += 1
             action()
             withAnimation(.easeOut(duration: 0.3)) { progress = 0 }
         } onPressingChanged: { pressing in
@@ -241,16 +241,18 @@ struct HoldButton: View {
             holding = pressing
             if pressing {
                 withAnimation(.linear(duration: 1.2)) { progress = 1 }
-            } else if progress < 1 {
+            } else {
                 withAnimation(.easeOut(duration: 0.25)) { progress = 0 }
             }
         }
         .disabled(!enabled)
         .sensoryFeedback(.impact(weight: .medium), trigger: holding) { _, new in new }
-        .sensoryFeedback(.success, trigger: fired)
         .accessibilityLabel("Shut down now")
-        .accessibilityHint("Press and hold to confirm")
-        .accessibilityAction { action() }
+        .accessibilityHint("Opens a confirmation dialog")
+        .accessibilityAction { if enabled { confirm = true } }
+        .confirmationDialog("Shut down now?", isPresented: $confirm, titleVisibility: .visible) {
+            Button("Shut down", role: .destructive) { if enabled { action() } }
+        }
     }
 }
 

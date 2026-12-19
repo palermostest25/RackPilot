@@ -19,11 +19,17 @@ func verifyGuest(ctx context.Context, c *Client, r *Resource) error {
 	if err != nil {
 		return err
 	}
+	if id, ok := status["vmid"]; ok && id != float64(r.VMID) && id != strconv.Itoa(r.VMID) {
+		return &BlockedError{"guest identity changed; refresh inventory"}
+	}
 	if status["status"] != r.Status {
 		return &BlockedError{"guest state changed; refresh inventory"}
 	}
 	if lock, _ := status["lock"].(string); lock != "" {
 		r.Lock = lock
+	}
+	if r.Status == "stopped" && r.Lock != "" {
+		return &BlockedError{"cannot confirm stopped state while guest is locked: " + r.Lock}
 	}
 	return nil
 }
@@ -134,15 +140,12 @@ func preflightGuest(ctx context.Context, c *Client, r *Resource, action string) 
 	if len(tasks) >= 100 {
 		return op, &BlockedError{"task list may be incomplete"}
 	}
-	want := "qm" + action
-	if r.Type == "lxc" {
-		want = "vz" + action
-	}
+	want := guestTaskType(r.Type, action)
 	for _, task := range tasks {
 		if !activeTask(task) {
 			continue
 		}
-		if task.Type != want || task.ID != strconv.Itoa(r.VMID) || upidNode(task.UPID) != r.Node || op.Ref != "" {
+		if task.Type != want || task.ID != strconv.Itoa(r.VMID) || !matchesGuestTask(task.UPID, r.Node, want, r.VMID) || op.Ref != "" {
 			return adapters.OpRef{}, &BlockedError{"conflicting active task: " + task.Type}
 		}
 		op = adapters.OpRef{Ref: task.UPID, Detail: "existing " + action + " task adopted"}

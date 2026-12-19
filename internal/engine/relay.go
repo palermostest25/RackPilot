@@ -27,6 +27,9 @@ func (e *Executor) authorizeRelay(ctx context.Context, inv *Inventory, j *Job, s
 	case model.StateOn, model.StateReady, model.StateBooting, model.StateStopping:
 		return fmt.Errorf("relay press refused: the system is answering (%s), a press would shut it down", obs.State)
 	}
+	if obs.State != model.StateUnreachable && !freshOff(obs, e.Cfg()) {
+		return fmt.Errorf("relay press refused: cannot tell whether it is off (observed %s: %s)", obs.State, obs.Summary)
+	}
 	if st.Override {
 		return nil
 	}
@@ -36,6 +39,9 @@ func (e *Executor) authorizeRelay(ctx context.Context, inv *Inventory, j *Job, s
 	down, err := LoadJob(ctx, e.St, j.Meta.ParentJobID)
 	if err != nil || down.DryRun || down.Kind != "shutdown" || down.Meta.ScheduleID != j.Meta.ScheduleID || down.Meta.DomainID != j.Meta.DomainID {
 		return errors.New("relay press refused: the paired shutdown job cannot be found or does not match (use Start now to press it yourself)")
+	}
+	if down.Meta.InventoryHash != "" && inventoryHash(inv, down) != down.Meta.InventoryHash {
+		return errors.New("relay press refused: device configuration changed since shutdown")
 	}
 	for _, d := range down.Steps {
 		if d.SystemID != st.SystemID || d.Action != ActShutdown {
@@ -49,9 +55,6 @@ func (e *Executor) authorizeRelay(ctx context.Context, inv *Inventory, j *Job, s
 		}
 		if obs.State == model.StateOff && obs.Trusted {
 			return nil
-		}
-		if obs.State != model.StateUnreachable {
-			return fmt.Errorf("relay press refused: cannot tell whether it is off (observed %s: %s). Use Start now once you have checked", obs.State, obs.Summary)
 		}
 		if d.UpdatedAt.IsZero() || e.Now().Before(d.UpdatedAt.Add(2*time.Minute)) {
 			return errRelayWait

@@ -87,11 +87,12 @@ func probeOf(t adapters.Target) model.Probe {
 	return model.Probe{Type: typ, Target: t.Param("target"), Path: t.Param("path"), PinSHA256: t.Param("pin_sha256")}
 }
 
-// Observe returns on or unreachable.
+// Observe distinguishes a failed connection from an API that answered
+// with an error. Only connection failures can count as shutdown silence.
 func (Adapter) Observe(ctx context.Context, t adapters.Target) (model.Evidence, error) {
 	p := probeOf(t)
 	if err := Check(ctx, p); err != nil {
-		return adapters.Ev(t, model.StateUnreachable, false, p.Type+": "+err.Error()), nil
+		return adapters.Ev(t, netx.APIAvailability(err), false, p.Type+": "+err.Error()), nil
 	}
 	return adapters.Ev(t, model.StateOn, false, p.Type+" "+p.Target+" answered"), nil
 }

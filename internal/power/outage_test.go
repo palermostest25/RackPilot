@@ -210,3 +210,76 @@ func TestLocalhostSourcePrefersIPv4(t *testing.T) {
 		t.Fatalf("localhost resolved to %s, want an IPv4 loopback", c.Addr)
 	}
 }
+
+func TestScheduleInterlockBetweenEvaluations(t *testing.T) {
+	r := newRig(t, false)
+	ctx := context.Background()
+	if !r.s.Suppressed("rack") {
+		t.Fatal("schedule admitted before domain evaluation")
+	}
+	r.feed("OL", 100, time.Now())
+	if err := r.s.advance(ctx, time.Now()); err != nil || r.s.Suppressed("rack") {
+		t.Fatalf("healthy domain blocked: %v", err)
+	}
+	r.feed("OB", 98, time.Now())
+	if !r.s.Suppressed("rack") {
+		t.Fatal("new on-battery poll ignored between evaluations")
+	}
+	r.feed("OL", 100, time.Now().Add(-time.Minute))
+	if !r.s.Suppressed("rack") {
+		t.Fatal("expired mains reading permitted schedule")
+	}
+	r.s.invalidate("src")
+	if !r.s.Suppressed("rack") {
+		t.Fatal("invalidated source permitted schedule")
+	}
+}
+
+func TestPartialPollFailureKeepsHealthyUPSOnSchedule(t *testing.T) {
+	r := newRig(t, false)
+	src := model.NUTSource{ID: "src", UPS: []string{"ups", "missing"}}
+	now := time.Now()
+	poll := result{source: src, readings: []nut.Snapshot{
+		nut.Decode("src", "ups", map[string]string{"ups.status": "OB"}, nil, nil, now),
+		{Error: "unavailable"},
+	}}
+	if r.s.accept(t.Context(), poll) {
+		t.Fatal("one failed UPS triggered backoff for a healthy UPS on battery")
+	}
+	if !r.s.readings["src/ups"].Status.OnBattery || !r.s.readings["src/missing"].Stale {
+		t.Fatal("mixed poll statuses lost")
+	}
+	if !r.s.accept(t.Context(), result{source: src}) || !r.s.readings["src/ups"].Stale {
+		t.Fatal("fully disconnected source should back off and mark old data stale")
+	}
+}
+
+func TestInterruptedShutdownRecoversOriginalSnapshot(t *testing.T) {
+	r := newRig(t, true)
+	r.armed = true
+	ctx := t.Context()
+	now := time.Now()
+	d := mustInv(t, r).Domains["rack"]
+	intent := journal{DomainState: engine.DomainState{DomainID: "rack", State: engine.OSPrepare, OBSince: now, Since: now}, Live: true, Pending: engine.EffStartShutdown}
+	if err := r.s.persist(ctx, d, intent, now); err != nil {
+		t.Fatal(err)
+	}
+	intent.Snapshot = map[string]model.PowerState{"vm": model.StateOn}
+	job, err := r.s.issue(ctx, d, &intent, engine.Effect{Kind: engine.EffStartShutdown})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate restart after admission and before linking the job to the journal.
+	clear(r.s.journals)
+	r.feed("OB", 90, now)
+	if err := r.s.advance(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	got := r.s.journals["rack"]
+	if got.Pending != "" || got.JobID != job.ID || got.Snapshot["vm"] != model.StateOn {
+		t.Fatalf("lost original job or pre-outage state: %+v", got)
+	}
+	if jobs, err := engine.ListJobs(ctx, r.st, false, 10); err != nil || len(jobs) != 1 {
+		t.Fatalf("expected exactly one job after restart, got %d: %v", len(jobs), err)
+	}
+}

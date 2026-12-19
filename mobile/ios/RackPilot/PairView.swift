@@ -56,12 +56,13 @@ struct PairView: View {
                             Button {
                                 var u = url.trimmingCharacters(in: .whitespaces)
                                 while u.hasSuffix("/") { u.removeLast() }
+                                scanError = nil
                                 model.pair(PairLink(url: u, code: code, pin: nil))
                             } label: {
                                 Text("Pair").font(.headline).frame(maxWidth: .infinity, minHeight: 50)
                             }
                             .buttonStyle(.borderedProminent)
-                            .disabled(code.replacingOccurrences(of: "-", with: "").count != 8 || !(url.hasPrefix("https://") || url.hasPrefix("http://")) || url.count < 10)
+                            .disabled(code.replacingOccurrences(of: "-", with: "").count != 8 || model.busy != nil || !PairLink.validAddress(url.trimmingCharacters(in: .whitespaces)))
                         }
                         .textFieldStyle(.roundedBorder)
                         .transition(.opacity.combined(with: .move(edge: .top)))
@@ -90,7 +91,7 @@ struct PairView: View {
             }
         }
         .alert("Trust this controller?", isPresented: Binding(get: { model.trust != nil }, set: { if !$0 { model.trust = nil } }), presenting: model.trust) { t in
-            Button("Trust and pair") { model.pair(t.link, trusted: true) }
+            Button("Trust and pair") { model.pair(t.link, approvedPin: t.fingerprint) }
             Button("Cancel", role: .cancel) { model.trust = nil }
         } message: { t in
             Text("It uses its own certificate. Check that this matches the fingerprint under the pairing code in RackPilot:\n\n" + stride(from: 0, to: 16, by: 4).map { i in

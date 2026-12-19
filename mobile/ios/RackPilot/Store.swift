@@ -23,6 +23,9 @@ enum Store {
         }
         set {
             let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: "pairing"]
+            for key in ["status", "alerted", "scheduledTag", "scheduledFire", "result", "blocked"] {
+                defaults.removeObject(forKey: key)
+            }
             SecItemDelete(q as CFDictionary)
             guard let newValue, let data = try? JSONEncoder().encode(newValue) else {
                 defaults.removeObject(forKey: "status")

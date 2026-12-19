@@ -27,8 +27,9 @@ class Store(context: Context) {
             return Pairing(url, token, prefs.getString("pin", null))
         }
         set(value) = prefs.edit {
+            remove("status"); remove("alerted"); remove("result"); remove("blocked")
             if (value == null) {
-                remove("url"); remove("token"); remove("pin"); remove("status")
+                remove("url"); remove("token"); remove("pin")
             } else {
                 putString("url", value.url)
                 putString("token", seal(value.token))
@@ -55,6 +56,10 @@ class Store(context: Context) {
     var lastResult: String
         get() = prefs.getString("result", "") ?: ""
         set(v) = prefs.edit { putString("result", v) }
+
+    var blocked: String
+        get() = prefs.getString("blocked", "") ?: ""
+        set(v) = prefs.edit { putString("blocked", v) }
 
     private fun key(): SecretKey {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }

@@ -1,3 +1,4 @@
+import {currentState} from './routine'
 import {useState} from 'react'
 import {Plus,ArrowRight,ChevronUp} from 'lucide-react'
 import {admin,operator,api,type Props} from './shared'
@@ -94,7 +95,7 @@ export default function Systems(p:Props){
  const {data,refresh}=p
  const [kind,tab]=useState(location.hash==='#systems/integration'?'integration':'system'),[editing,edit]=useState<any>(),[q,search]=useState(''),[site,place]=useState(''),[group,filter]=useState(''),[ids,select]=useState<string[]>([])
  const systems=kind==='system'
- const rows=data[kind+'s'].filter((x:any)=>(!systems||(!site||site===x.site_id)&&(!group||x.group_ids?.includes(group)))&&[x.name,x.host,x.kind,x.os,x.endpoint,x.tags,data.observations[x.id]?.state].join(' ').toLowerCase().includes(q.toLowerCase()))
+ const rows=data[kind+'s'].filter((x:any)=>(!systems||(!site||site===x.site_id)&&(!group||x.group_ids?.includes(group)))&&[x.name,x.host,x.kind,x.os,x.endpoint,x.tags,currentState(data,x.id)].join(' ').toLowerCase().includes(q.toLowerCase()))
  const name=(k:string,id:string)=>data[k].find((x:any)=>x.id===id)?.name||id||'—'
  if(editing)return <Editor data={data} kind={kind} value={editing} done={()=>{edit(null);refresh();select([])}}/>
  return <div className="stack">
@@ -107,7 +108,7 @@ export default function Systems(p:Props){
  <section className="card scroll">{!rows.length?<p>No matching {labels[kind].toLowerCase()}.</p>:<table><thead><tr>{systems&&operator(data)&&<th><input type="checkbox" aria-label="Select visible" checked={rows.every((x:any)=>ids.includes(x.id))} onChange={e=>select(e.target.checked?rows.map((x:any)=>x.id):[])}/></th>}<th>Name</th>{systems?<><th>Observed</th><th>Site / domain</th><th>Policy</th></>:<th>Details</th>}{admin(data)&&<th>Manage</th>}</tr></thead><tbody>
  {rows.map((x:any)=><tr key={x.id}>{systems&&operator(data)&&<td><input type="checkbox" aria-label={'Select '+x.name} checked={ids.includes(x.id)} onChange={e=>select(e.target.checked?[...ids,x.id]:ids.filter(id=>id!==x.id))}/></td>}
  <td>{systems?<><Detail {...p} x={x}/><small>{x.kind} · {x.host||x.os||'No host'}</small></>:x.name}</td>
- {systems?<><td><Badge value={data.observations[x.id]?.state}/></td><td>{name('sites',x.site_id)}<br/><small>{name('domains',x.domain_id)}</small></td><td>{x.always_on||x.control_plane?'Protected':x.maintenance?'Maintenance':x.schedule_excluded?'Excluded':Date.parse(x.paused_until)>Date.now()?'Paused':'Managed'}</td></>:<td>{[x.description,x.timezone,x.type,x.endpoint,x.status,x.last_error].filter(Boolean).join(' · ')}</td>}
+ {systems?<><td><Badge value={currentState(data,x.id)}/></td><td>{name('sites',x.site_id)}<br/><small>{name('domains',x.domain_id)}</small></td><td>{x.always_on||x.control_plane?'Protected':x.maintenance?'Maintenance':x.schedule_excluded?'Excluded':Date.parse(x.paused_until)>Date.now()?'Paused':'Managed'}</td></>:<td>{[x.description,x.timezone,x.type,x.endpoint,x.status,x.last_error].filter(Boolean).join(' · ')}</td>}
  {admin(data)&&<td><button className="small" onClick={()=>edit(x)}>Edit</button></td>}</tr>)}</tbody></table>}</section>
  {systems&&<><Warnings data={data}/><section className="card"><h2>Startup dependencies</h2><small>Prerequisites start first and shut down last.</small>{rows.map((x:any)=><div className="row item" key={x.id}>{[...new Set<string>([...(x.depends_on||[]),x.parent_id].filter(Boolean))].map(id=><span className="badge" key={id}>{name('systems',id)}</span>)}{!x.depends_on?.length&&!x.parent_id&&<small>Independent</small>}<ArrowRight size={15}/><strong>{x.name}</strong></div>)}</section></>}
  </div>

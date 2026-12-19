@@ -71,6 +71,9 @@ func (e *Executor) Create(ctx context.Context, spec JobSpec) (*Job, error) {
 		return nil, err
 	}
 	dry := spec.DryRun || !e.Armed()
+	if dry && !spec.DryRun && spec.Kind == "startup" && spec.Meta.ScheduleID != "" && spec.Meta.ParentJobID != "" {
+		return nil, errors.New("controller disarmed before paired startup")
+	}
 	if spec.Meta.TestRun && (dry || spec.Meta.OutletCut || len(spec.Outlets) > 0 || len(plan.Excluded) > 0) {
 		return nil, errors.New("test plan changed or disarmed")
 	}

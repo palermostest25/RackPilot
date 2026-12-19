@@ -97,3 +97,41 @@ func TestTestRunRequiresExplicitConfirmation(t *testing.T) {
 	}
 	b.call(t, "job", object{"id": job["id"], "action": "cancel"}, 200)
 }
+
+func TestScheduleActivationBoundary(t *testing.T) {
+	b := rig(t, true)
+	b.call(t, "session", nil, 200)
+	read := func() model.Schedule {
+		s, err := store.Get[model.Schedule](t.Context(), b.a.st, store.KindSchedule, "night")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	s := read()
+	for _, change := range []string{"arm", "targets", "rename"} {
+		prev := *s.ActiveSince
+		switch change {
+		case "arm":
+			s.Armed = true
+			b.call(t, "save", object{"kind": "schedule", "value": s}, 400)
+			if read().Armed {
+				t.Fatal("armed without confirmation")
+			}
+		case "targets":
+			s.Targets.Systems = []string{"archive"}
+		case "rename":
+			s.Name = "Renamed"
+		}
+		before := time.Now()
+		b.call(t, "save", object{"kind": "schedule", "value": s, "confirm": "ARM"}, 200)
+		s = read()
+		if change == "rename" {
+			if !s.ActiveSince.Equal(prev) {
+				t.Fatal("rename reset activation")
+			}
+		} else if s.ActiveSince.Before(before) {
+			t.Fatalf("%s retained historical activation", change)
+		}
+	}
+}

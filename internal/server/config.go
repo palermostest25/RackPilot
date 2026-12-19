@@ -194,7 +194,14 @@ func (a *App) prepare(ctx context.Context, inv *engine.Inventory, x record, conf
 		err = s.Validate()
 		old, oerr := store.Get[model.Schedule](ctx, a.st, "schedule", id)
 		switch {
-		case oerr != nil || old.ActiveSince == nil || !old.Enabled || old.ShutdownAt != s.ShutdownAt || old.StartAt != s.StartAt || old.Days != s.Days || old.Timezone != s.Timezone:
+		case oerr != nil && !errors.Is(oerr, store.ErrNotFound):
+			return "", nil, oerr
+		// A newly armed rule or a changed set of loads must never catch up
+		// a shutdown from before the operator approved those changes.
+		case old.ActiveSince == nil || !old.Enabled || !old.Armed && s.Armed ||
+			!slices.Equal(old.Targets.Systems, s.Targets.Systems) || !slices.Equal(old.Targets.Groups, s.Targets.Groups) ||
+			!slices.Equal(old.Targets.Sites, s.Targets.Sites) || !slices.Equal(old.Targets.Domains, s.Targets.Domains) ||
+			old.ShutdownAt != s.ShutdownAt || old.StartAt != s.StartAt || old.Days != s.Days || old.Timezone != s.Timezone:
 			now := time.Now().UTC()
 			s.ActiveSince = &now
 		default:

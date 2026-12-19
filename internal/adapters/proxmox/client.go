@@ -289,6 +289,20 @@ func (c *Client) Permissions(ctx context.Context, path string) (map[string]int, 
 	return v[path], nil
 }
 
+func guestTaskType(typ, action string) string {
+	if typ == "lxc" {
+		return "vz" + action
+	}
+	return "qm" + action
+}
+
+// A node can be executing many concurrent power tasks. A node match
+// alone does not bind this task to the requested operation.
+func matchesGuestTask(upid, node, action string, vmid int) bool {
+	fields := strings.Split(upid, ":")
+	return len(fields) >= 8 && upidNode(upid) == node && fields[5] == action && fields[6] == strconv.Itoa(vmid)
+}
+
 // ShutdownGuest requests a graceful shutdown. forceStop=0 is always sent.
 func (c *Client) ShutdownGuest(ctx context.Context, node, typ string, vmid, timeoutSec int) (string, error) {
 	if typ != "qemu" && typ != "lxc" {
@@ -303,7 +317,7 @@ func (c *Client) ShutdownGuest(ctx context.Context, node, typ string, vmid, time
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", adapters.ErrAmbiguous, err)
 	}
-	if upidNode(upid) != node {
+	if !matchesGuestTask(upid, node, guestTaskType(typ, "shutdown"), vmid) {
 		return "", fmt.Errorf("%w: missing or mismatched task ID", adapters.ErrAmbiguous)
 	}
 	return upid, nil
@@ -319,7 +333,7 @@ func (c *Client) StartGuest(ctx context.Context, node, typ string, vmid int) (st
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", adapters.ErrAmbiguous, err)
 	}
-	if upidNode(upid) != node {
+	if !matchesGuestTask(upid, node, guestTaskType(typ, "start"), vmid) {
 		return "", fmt.Errorf("%w: missing or mismatched task ID", adapters.ErrAmbiguous)
 	}
 	return upid, nil

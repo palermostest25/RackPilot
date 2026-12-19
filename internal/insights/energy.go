@@ -250,6 +250,10 @@ func (s *Service) forecast(ctx context.Context, siteID, group, span, date, scena
 				continue
 			}
 			if o.Kind == "shutdown" {
+				if due, err := time.Parse(time.RFC3339, overrides[o.Key]); err == nil {
+					downs[o.Date] = due
+					continue
+				}
 				delay, _ := strconv.Atoi(overrides[o.Key])
 				downs[o.Date] = o.At.Add(time.Duration(delay) * time.Minute)
 				continue

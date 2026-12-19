@@ -144,6 +144,8 @@ func TestRequestValidation(t *testing.T) {
 		func(r *nutmanage.Request) { r.LAN = "8.8.8.8" },
 		func(r *nutmanage.Request) { r.Device.Driver, r.Device.Port = "snmp-ups", "1.1.1.1" },
 		func(r *nutmanage.Request) { r.Dead = 6 },
+		func(r *nutmanage.Request) { r.Poll = 10 },
+		func(r *nutmanage.Request) { r.Alert = 10 },
 		func(r *nutmanage.Request) { r.Device.Desc = "x\nSHUTDOWNCMD evil" },
 	} {
 		r := request()

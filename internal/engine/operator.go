@@ -259,11 +259,21 @@ func (e *Executor) Delay(ctx context.Context, jobID string, d time.Duration, max
 	if j.Priority >= PrioOutage {
 		return time.Time{}, errors.New("outage protection cannot be delayed")
 	}
-	total := time.Duration(j.Meta.DelayedMin)*time.Minute + d
+	nb := j.NotBefore.Add(d)
+	total := time.Duration(j.Meta.DelayedMin) * time.Minute
+	if j.Meta.EarlyFrom == nil {
+		total += d
+	} else if !nb.Before(*j.Meta.EarlyFrom) {
+		// Time spent returning to the original plan is not a further delay.
+		total += nb.Sub(*j.Meta.EarlyFrom)
+		j.Meta.EarlyFrom = nil
+	}
 	if maxTotal > 0 && total > maxTotal {
 		return time.Time{}, fmt.Errorf("total delay would exceed the configured maximum of %s", maxTotal)
 	}
-	nb := j.NotBefore.Add(d)
+	if j.Meta.WakeAt != nil && !nb.Before(*j.Meta.WakeAt) {
+		return time.Time{}, fmt.Errorf("%w: shutdown must be before the paired startup", ErrStepState)
+	}
 	j.Meta.DelayedMin = int(total / time.Minute)
 	if err := SetJobState(ctx, e.St, jobID, JobPending, "", &j.Meta, &nb); err != nil {
 		return time.Time{}, err

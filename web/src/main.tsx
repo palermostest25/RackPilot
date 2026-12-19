@@ -1,6 +1,6 @@
 import {createRoot} from 'react-dom/client'
 import {useEffect,useState,useCallback,useRef} from 'react'
-import {Timer,Plus,Moon,LayoutDashboard,Server,Boxes,PlugZap,CalendarClock,Activity,Bell,ChartNoAxesCombined,Settings,MonitorCog,ListChecks,Menu,X,LogOut,Layers3,ShieldCheck,RefreshCw,OctagonPause,ChevronDown} from 'lucide-react'
+import {Timer,Plus,Moon,LayoutDashboard,Server,Boxes,PlugZap,CalendarClock,Activity,Bell,ChartNoAxesCombined,Settings,MonitorCog,ListChecks,Menu,X,LogOut,Layers3,ShieldCheck,RefreshCw,OctagonPause,ChevronDown,Smartphone} from 'lucide-react'
 import {api,notify,admin,operator,type Props} from './shared'
 import {Form,Action} from './ui'
 import TestRun from "./TestRun"
@@ -10,6 +10,7 @@ import Overview from './Overview'
 import Systems from './Systems'
 import Schedules from './Schedules'
 import ActivityPage from './Activity'
+import {Phones} from './Phones'
 import Preferences,{Setup} from './Preferences'
 import Fleet from './Fleet'
 import Power from './Power'
@@ -17,13 +18,13 @@ import Insights from './Insights'
 import './style.css'
 
 const pages:Record<string,[string,typeof Menu,boolean?]>={
- overview:['Overview',LayoutDashboard],simple:['Night routine',Moon,true],add:['Add host',Plus,true],'test-run':['Test run',Timer,true],
+ overview:['Overview',LayoutDashboard],simple:['Night routine',Moon,true],add:['Add host',Plus,true],'test-run':['Test run',Timer,true],phones:['Phone app',Smartphone,true],
  systems:['Systems',Server],schedules:['Schedules',CalendarClock],activity:['Activity',Activity],
  ups:['UPS & outlets',PlugZap,true],proxmox:['Proxmox',Boxes,true],agents:['Agents',MonitorCog,true],
  energy:['Energy',ChartNoAxesCombined],notifications:['Notifications',Bell],
  settings:['Settings',Settings,true],setup:['Setup guide',ListChecks,true]}
-const simplePages = ['simple','add','test-run','activity']
-const expertPrimary = ['overview','simple','add','test-run','systems','schedules','activity']
+const simplePages = ['simple','add','test-run','phones','activity']
+const expertPrimary = ['overview','simple','add','test-run','phones','systems','schedules','activity']
 const expertAdvanced = ['ups','proxmox','agents','energy','notifications','settings','setup']
 function Brand({name='RackPilot'}:{name?:string}){return <div className="brand"><span className="mark"><Layers3 size={22} strokeWidth={2.5}/></span>{name}</div>}
 function Login({setup,ready}:{setup:boolean,ready:(s:any)=>void}){
@@ -52,6 +53,7 @@ function Page(p:Props & {page:string;simple:boolean}){
  case 'systems':return <Systems {...p}/>
  case 'schedules':return <Schedules {...p}/>
  case 'activity':return <ActivityPage {...p}/>
+ case 'phones':return <div className="simpleWidth stack"><Phones {...p}/></div>
  case 'ups':return <Power {...p}/>
  case 'agents':case 'proxmox':return <Fleet {...p}/>
  case 'energy':case 'notifications':return <Insights {...p}/>

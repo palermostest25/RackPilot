@@ -81,6 +81,10 @@ func TestKLAPSessionExpiryRehandshakes(t *testing.T) {
 	if _, err := c.Info(ctx); err != nil {
 		t.Fatalf("expected transparent re-handshake: %v", err)
 	}
+	f.ExpireNext = true
+	if err := c.Switch(ctx, true); err == nil || f.On() || slices.Contains(f.Methods(), "set_device_info") {
+		t.Fatal("replayed switch after session expiry")
+	}
 }
 
 func TestResolveRefusesPublicAndMetadata(t *testing.T) {
@@ -102,5 +106,26 @@ func TestCredentialsRoundTrip(t *testing.T) {
 	}
 	if _, _, err := tapo.ParseCredentials("{}"); err == nil {
 		t.Fatal("empty credentials accepted")
+	}
+}
+
+func TestMissingPlugEvidence(t *testing.T) {
+	for _, field := range []string{"device_on", "current_power"} {
+		f := tapofake.New("owner@example.invalid", "p", true)
+		defer f.Close()
+		f.OmitField = field
+		c, err := tapo.New(t.Context(), f.Addr(), "owner@example.invalid", "p")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		if field == "device_on" {
+			_, err = c.Info(t.Context())
+		} else {
+			_, err = c.Energy(t.Context())
+		}
+		if err == nil {
+			t.Fatal("accepted missing", field)
+		}
 	}
 }

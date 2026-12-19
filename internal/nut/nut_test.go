@@ -1,6 +1,7 @@
 package nut
 
 import (
+	"bufio"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -10,7 +11,9 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/hex"
+	"io"
 	"math/big"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -257,5 +260,37 @@ func TestManagedConfigRenderAndConflicts(t *testing.T) {
 	bad.Devices = []ManagedDevice{{Name: "x\ny", Driver: "usbhid-ups", Port: "auto"}}
 	if bad.Validate() == nil {
 		t.Fatal("newline in section name accepted")
+	}
+}
+
+func TestRejectsMismatchedUPSAndMalformedError(t *testing.T) {
+	for _, tc := range []struct {
+		reply string
+		query func(*Client) error
+	}{
+		{"BEGIN LIST VAR rack\nVAR other ups.status OL\nEND LIST VAR rack\n", func(c *Client) error { _, e := c.Vars(t.Context(), "rack"); return e }},
+		{"BEGIN LIST CMD rack\nCMD other outlet.1.load.on\nEND LIST CMD rack\n", func(c *Client) error { _, e := c.Commands(t.Context(), "rack"); return e }},
+		{"BEGIN LIST RW rack\nRW other ups.delay 5\nEND LIST RW rack\n", func(c *Client) error { _, e := c.RWVars(t.Context(), "rack"); return e }},
+		{"ERR   \n", func(c *Client) error { _, e := c.cmdLocked(t.Context(), "VER"); return e }},
+	} {
+		client, server := net.Pipe()
+		c := NewClient(Config{Timeout: time.Second})
+		c.conn, c.rd = client, bufio.NewReader(client)
+		go func() {
+			defer server.Close()
+			_, _ = bufio.NewReader(server).ReadString('\n')
+			_, _ = io.WriteString(server, tc.reply)
+		}()
+		if err := tc.query(c); err == nil {
+			t.Errorf("accepted %q", tc.reply)
+		}
+		client.Close()
+	}
+}
+
+func TestOutletRequiresExactLoadCommands(t *testing.T) {
+	s := Decode("src", "rack", nil, []string{"outlet.1.test.on", "outlet.1.load.off"}, nil, time.Now())
+	if len(s.Outlets) != 1 || s.Outlets[0].HasOn || !s.Outlets[0].HasOff {
+		t.Fatalf("wrong switch capabilities: %+v", s.Outlets)
 	}
 }

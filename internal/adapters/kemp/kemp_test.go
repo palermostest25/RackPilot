@@ -85,7 +85,7 @@ func TestAPIShutdownAndAuthFailure(t *testing.T) {
 		t.Fatalf("expected OK test, got %+v err=%v", res, err)
 	}
 	op, err := Adapter{}.Shutdown(context.Background(), mk("secret-pass", true))
-	if err != nil || op.Detail == "" {
+	if err != nil || op.Detail == "" || !op.NoRetry {
 		t.Fatalf("expected API shutdown OK, got %+v err=%v", op, err)
 	}
 	if len(requests) != 3 || requests[1] != "GET /access/get?param=hostname" || requests[2] != "GET /access/shutdown" {
@@ -107,5 +107,35 @@ func TestAPIShutdownAndAuthFailure(t *testing.T) {
 	}
 	if _, err := (Adapter{}).Shutdown(context.Background(), mk("secret-pass", true)); err == nil {
 		t.Fatal("expected disabled API shutdown failure")
+	}
+}
+
+func TestUncertainShutdownNeverRetries(t *testing.T) {
+	old := netx.BlockLoopback.Swap(false)
+	defer netx.BlockLoopback.Store(old)
+	for _, kind := range []string{"dropped", "truncated", "server error"} {
+		t.Run(kind, func(t *testing.T) {
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch kind {
+				case "dropped":
+					panic(http.ErrAbortHandler)
+				case "truncated":
+					w.Header().Set("Content-Length", "200")
+					_, _ = w.Write([]byte("<Response"))
+				default:
+					w.WriteHeader(http.StatusBadGateway)
+				}
+			}))
+			defer srv.Close()
+			target := adapters.Target{
+				Method:      model.Method{Params: map[string]string{"allow_api_shutdown": "true"}},
+				Integration: &model.Integration{Endpoint: srv.URL, Username: "operator", TLS: model.TLSConfig{PinSHA256: netx.Fingerprint(srv.Certificate().Raw)}},
+				Secret:      func(context.Context) (string, error) { return "fixture", nil },
+			}
+			op, err := Adapter{}.Shutdown(t.Context(), target)
+			if !op.NoRetry || !errors.Is(err, adapters.ErrAmbiguous) {
+				t.Fatal(op, err)
+			}
+		})
 	}
 }

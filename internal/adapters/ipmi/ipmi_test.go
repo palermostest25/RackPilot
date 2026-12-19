@@ -107,7 +107,7 @@ func TestUnknownStatusIsAmbiguous(t *testing.T) {
 	a, target, dir := fakeIPMI(t)
 	_ = os.WriteFile(filepath.Join(dir, "state"), []byte("weird\n"), 0o600)
 	ev, err := a.Observe(context.Background(), target)
-	if err == nil || ev.State == model.StateOff {
+	if err == nil || ev.State != model.StateUnknown {
 		t.Fatal(ev, err)
 	}
 	if _, err := a.Shutdown(context.Background(), target); err == nil {

@@ -21,6 +21,43 @@ trap 'rm -rf "$work"' EXIT
 sed "s|^state=.*|state=$work/upd|; s|^request=.*|request=$work/no-request|" packaging/update.sh >"$work/update.sh"
 bash "$work/update.sh"
 test -x "$work/upd/update-run.sh"
+# Exercise the real updater's download, verification, install and EXIT trap
+# against a local bundle. A corrupt but checksummed archive must leave a
+# failure status rather than blocking all future updates as "running".
+mkdir "$work/release" "$work/scratch"
+cat >"$work/release/install.sh" <<'INSTALL'
+#!/bin/bash
+[[ $1 == upgrade && $2 == --yes ]]
+INSTALL
+chmod +x "$work/release/install.sh"
+archive=rackpilot-linux-amd64.tar.gz
+tar -czf "$work/$archive" -C "$work/release" install.sh
+run_update() (
+  # shellcheck source=packaging/update.sh
+  source packaging/update.sh
+  state=$work/upd request=$work/request
+  export TMPDIR=$work/scratch
+  uname() { echo x86_64; }
+  getconf() { echo 64; }
+  curl() {
+    while [[ $1 != -o ]]; do shift; done
+    cp "$work/${3##*/}" "$2"
+  }
+  echo v9.9.9 >"$request"
+  (cd "$work" && sha256sum "$archive" >SHA256SUMS)
+  main
+)
+run_update
+grep -qx 'v9.9.9 ok installed' "$work/upd/status"
+test -z "$(ls -A "$work/scratch")"
+echo invalid >"$work/$archive"
+set +e
+run_update 2>/dev/null
+rc=$?
+set -e
+test "$rc" -ne 0
+grep -q '^v9.9.9 failed updater interrupted' "$work/upd/status"
+test -z "$(ls -A "$work/scratch")"
 CGO_ENABLED=0 go build -o "$work/rackpilot" ./cmd/controller
 "$work/rackpilot" -self-test
 "$work/rackpilot" -data "$work/data" -init

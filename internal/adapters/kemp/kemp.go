@@ -63,25 +63,31 @@ func (Adapter) Shutdown(ctx context.Context, t adapters.Target) (adapters.OpRef,
 	}
 	req.SetBasicAuth(t.Integration.Username, sec)
 	req.Header.Set("Cache-Control", "no-cache")
+	// Despite using GET this endpoint changes power state. A disconnect
+	// can mean that the appliance is already shutting down.
+	op := adapters.OpRef{NoRetry: true}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return adapters.OpRef{}, err
+		return op, fmt.Errorf("%w: LoadMaster shutdown response unavailable: %v", adapters.ErrAmbiguous, err)
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	body, err := netx.ReadBody(resp.Body, 4096)
+	if err != nil {
+		return op, fmt.Errorf("%w: incomplete LoadMaster shutdown response", adapters.ErrAmbiguous)
+	}
 	msg := strings.TrimSpace(string(body))
 	switch resp.StatusCode {
 	case http.StatusOK:
 		if strings.Contains(strings.ToLower(msg), "not found") || strings.Contains(strings.ToLower(msg), "not accessible") {
-			return adapters.OpRef{}, fmt.Errorf("LoadMaster REST API unavailable (enable API interface in WUI)")
+			return op, fmt.Errorf("LoadMaster REST API unavailable (enable API interface in WUI)")
 		}
-		return adapters.OpRef{Detail: "LoadMaster REST API graceful shutdown requested (verify off via Proxmox)"}, nil
+		return adapters.OpRef{NoRetry: true, Detail: "LoadMaster REST API graceful shutdown requested (verify off via Proxmox)"}, nil
 	case http.StatusUnauthorized, http.StatusForbidden:
-		return adapters.OpRef{}, fmt.Errorf("LoadMaster API authentication failed (HTTP %d)", resp.StatusCode)
+		return op, fmt.Errorf("LoadMaster API authentication failed (HTTP %d)", resp.StatusCode)
 	case http.StatusNotFound:
-		return adapters.OpRef{}, fmt.Errorf("LoadMaster REST API disabled (HTTP 404; enable API interface in WUI)")
+		return op, fmt.Errorf("LoadMaster REST API disabled (HTTP 404; enable API interface in WUI)")
 	default:
-		return adapters.OpRef{}, fmt.Errorf("LoadMaster API shutdown returned HTTP %d", resp.StatusCode)
+		return op, fmt.Errorf("%w: LoadMaster API shutdown returned HTTP %d", adapters.ErrAmbiguous, resp.StatusCode)
 	}
 }
 

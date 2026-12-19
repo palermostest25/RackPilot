@@ -31,6 +31,7 @@ type Occurrence struct {
 	WarnAt     time.Time `json:"warn_at"`
 	Key        string    `json:"key"`
 	Skipped    string    `json:"skipped,omitempty"` // reason when not running
+	wakeAt     *time.Time
 	// Set by NextShutdown: the time the schedule itself gives, and whether
 	// the owner moved this occurrence earlier.
 	Planned *time.Time `json:"planned,omitempty"`
@@ -106,6 +107,7 @@ func Occurrences(s model.Schedule, loc *time.Location, from, to time.Time) []Occ
 					sd = d.AddDate(0, 0, 1)
 				}
 				uat := LocalInstant(sd, up, loc)
+				out[len(out)-1].wakeAt = &uat
 				u := Occurrence{ScheduleID: s.ID, Date: date, Kind: "startup", At: uat, WarnAt: uat, Key: OccKey(s.ID, date, "startup"), Skipped: o.Skipped}
 				if !uat.After(at) {
 					out[len(out)-1].Skipped = "DST change leaves no shutdown window"
@@ -207,6 +209,7 @@ type Scheduler struct {
 	Suppressed func(ids []string) bool
 	Now        func() time.Time
 	Interval   time.Duration
+	lastTick   time.Time
 	mu         sync.Mutex
 }
 
@@ -233,13 +236,14 @@ func (s *Scheduler) Run(ctx context.Context) {
 func (s *Scheduler) Tick(ctx context.Context) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	now := s.Now()
-	if !ClockSane(now, time.Time{}) {
+	now := s.Now().Round(0) // compare civil time, even when time.Now carries a monotonic reading
+	if !ClockSane(now, s.lastTick) {
 		s.Bus.Emit(ctx, events.Event{Severity: model.SevCritical, Category: "scheduler.clock", Message: "system clock looks invalid (" + now.Format(time.RFC3339) + "); schedules are suspended until time is synchronised"})
 		return
 	}
+	s.lastTick = now
 	if v, ok := GetOverride(ctx, s.St, OvPause, "all"); ok {
-		if until, err := time.Parse(time.RFC3339, v); err == nil && now.Before(until) {
+		if until, err := time.Parse(time.RFC3339, v); err != nil || now.Before(until) {
 			return
 		}
 	}
@@ -250,9 +254,27 @@ func (s *Scheduler) Tick(ctx context.Context) {
 	}
 	loc := s.Loc()
 	catch := s.CatchUp()
+	// The shutdown owns its wake instant, even after a change of timezone,
+	// weekdays or exceptions. Older jobs use the original calendar lookup.
+	recent, err := queryJobs(ctx, s.St, `WHERE kind='shutdown' AND occurrence_key LIKE 'sched:%:shutdown'
+		AND not_before BETWEEN ? AND ? AND state IN ('completed','failed','blocked','aborted')`, ms(now.Add(-60*time.Hour)), ms(now))
+	if err != nil {
+		return
+	}
 	for _, sc := range scheds {
 		if !sc.Enabled || sc.Validate() != nil {
 			continue
+		}
+		pinned := make(map[string]bool)
+		if sc.StartEnabled && (sc.PauseUntil == nil || !now.Before(*sc.PauseUntil)) {
+			for _, down := range recent {
+				if down.Meta.ScheduleID == sc.ID && down.Meta.WakeAt != nil {
+					date := strings.TrimSuffix(strings.TrimPrefix(down.OccurrenceKey, "sched:"+sc.ID+":"), ":shutdown")
+					key := OccKey(sc.ID, date, "startup")
+					pinned[key] = true
+					s.handleStartup(ctx, sc, Occurrence{Date: date, At: *down.Meta.WakeAt, Key: key}, now)
+				}
+			}
 		}
 		for _, o := range Occurrences(sc, loc, now.Add(-36*time.Hour), now.Add(36*time.Hour)) {
 			if o.Skipped != "" {
@@ -264,7 +286,7 @@ func (s *Scheduler) Tick(ctx context.Context) {
 					window = time.Duration(sc.CatchUpMin) * time.Minute
 				}
 				s.handleShutdown(ctx, sc, o, now, window)
-			} else {
+			} else if !pinned[o.Key] {
 				s.handleStartup(ctx, sc, o, now)
 			}
 		}
@@ -300,12 +322,12 @@ func (s *Scheduler) handleShutdown(ctx context.Context, sc model.Schedule, o Occ
 	var earlyFrom *time.Time
 	if hasEarly && early.Before(at) {
 		planned := at
-		at, delay, earlyFrom = early, 0, &planned
+		at, earlyFrom = early, &planned
 	}
 	if sc.ActiveSince != nil && at.Before(*sc.ActiveSince) {
 		return // Never catch up a shutdown that predates activation.
 	}
-	if now.Sub(at) > catch {
+	if now.Sub(at) > catch || o.wakeAt != nil && (!at.Before(*o.wakeAt) || !now.Before(*o.wakeAt)) {
 		_ = SetOverride(ctx, s.St, OvMissed, o.Key, now.Format(time.RFC3339), "scheduler")
 		s.Bus.Emit(ctx, events.Event{Severity: model.SevWarning, Category: "schedule.missed", Target: sc.ID, Message: fmt.Sprintf("%s: shutdown due %s was missed (controller not running); skipped instead of running late", sc.Name, at.In(s.Loc()).Format("Mon 15:04"))})
 		return
@@ -320,8 +342,9 @@ func (s *Scheduler) handleShutdown(ctx context.Context, sc model.Schedule, o Occ
 		s.Bus.Emit(ctx, events.Event{Severity: model.SevNotice, Category: "schedule.suppressed", Target: sc.ID, Message: sc.Name + ": scheduled shutdown suppressed because outage handling is active for these systems"})
 		return
 	}
+	catchSec := int64(catch / time.Second)
 	j, err := s.Ex.Create(ctx, JobSpec{Kind: "shutdown", Targets: targets, Reason: "schedule " + sc.Name, RequestedBy: "schedule:" + sc.ID, Priority: PrioScheduled,
-		DryRun: !sc.Armed, OccurrenceKey: o.Key, NotBefore: at, Meta: JobMeta{ScheduleID: sc.ID, ScheduleHash: scheduleHash(sc), OutletCut: sc.OutletCut, DelayedMin: delay, EarlyFrom: earlyFrom}, PlanOpts: PlanOptions{Kind: "scheduled"}})
+		DryRun: !sc.Armed, OccurrenceKey: o.Key, NotBefore: at, Meta: JobMeta{ScheduleID: sc.ID, ScheduleHash: scheduleHash(sc), OutletCut: sc.OutletCut, DelayedMin: delay, EarlyFrom: earlyFrom, WakeAt: o.wakeAt, CatchUpSec: &catchSec}, PlanOpts: PlanOptions{Kind: "scheduled"}})
 	if err != nil {
 		if !errors.Is(err, ErrDuplicateOccurrence) {
 			s.Bus.Emit(ctx, events.Event{Severity: model.SevWarning, Category: "schedule.error", Target: sc.ID, Message: sc.Name + ": could not create job: " + err.Error()})
@@ -338,7 +361,7 @@ func (s *Scheduler) handleShutdown(ctx context.Context, sc model.Schedule, o Occ
 }
 
 func (s *Scheduler) handleStartup(ctx context.Context, sc model.Schedule, o Occurrence, now time.Time) {
-	if now.Before(o.At) || now.Sub(o.At) > 12*time.Hour {
+	if now.Before(o.At) || now.Sub(o.At) > 12*time.Hour || sc.PauseUntil != nil && now.Before(*sc.PauseUntil) {
 		return
 	}
 	if j, _ := JobByOccurrence(ctx, s.St, o.Key); j != nil {
@@ -351,6 +374,12 @@ func (s *Scheduler) handleStartup(ctx context.Context, sc model.Schedule, o Occu
 	if down == nil || down.State == JobCancelled || down.State == JobPending {
 		return // nothing was shut down
 	}
+	if down.Meta.WakeAt != nil && !down.Meta.WakeAt.Equal(o.At) {
+		return
+	}
+	if !down.DryRun && (!sc.Armed || !s.Ex.Armed()) {
+		return // do not consume a live wake key with a dry run
+	}
 	if down.State == JobRunning {
 		return // finish/reconcile shutdown before restarting
 	}
@@ -361,6 +390,12 @@ func (s *Scheduler) handleStartup(ctx context.Context, sc model.Schedule, o Occu
 	inv, err := LoadInventory(ctx, s.St)
 	if err != nil {
 		return
+	}
+	// JobBlocked can be visible while independent steps are still running.
+	for _, step := range full.Steps {
+		if !step.Terminal() {
+			return
+		}
 	}
 	wake := pairedStartup(inv, full, s.Ex.Cfg())
 	if s.Suppressed != nil && s.Suppressed(wake.Targets) {
@@ -390,7 +425,7 @@ func (s *Scheduler) Skip(ctx context.Context, occKey, actor string) error {
 	if err != nil {
 		return err
 	}
-	if !strings.HasPrefix(occKey, "sched:") || (j != nil && j.Priority >= PrioOutage) {
+	if !strings.HasPrefix(occKey, "sched:") || !strings.HasSuffix(occKey, ":shutdown") || (j != nil && j.Priority >= PrioOutage) {
 		return ErrStepState
 	}
 	if j != nil {
@@ -436,13 +471,17 @@ func (s *Scheduler) Unskip(ctx context.Context, occKey, actor string) error {
 func (s *Scheduler) Delay(ctx context.Context, occKey string, d, limit time.Duration, actor string) (time.Time, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if d <= 0 || d%time.Minute != 0 || !strings.HasPrefix(occKey, "sched:") {
+	if d <= 0 || d%time.Minute != 0 || !strings.HasPrefix(occKey, "sched:") || !strings.HasSuffix(occKey, ":shutdown") {
 		return time.Time{}, ErrStepState
 	}
 	if j, err := JobByOccurrence(ctx, s.St, occKey); err != nil {
 		return time.Time{}, err
 	} else if j != nil {
 		return s.Ex.Delay(ctx, j.ID, d, limit, actor)
+	}
+	o, err := s.occurrence(ctx, occKey)
+	if err != nil {
+		return time.Time{}, err
 	}
 	clearEarly := false
 	cur := 0
@@ -452,10 +491,6 @@ func (s *Scheduler) Delay(ctx context.Context, occKey string, d, limit time.Dura
 	total := time.Duration(cur)*time.Minute + d
 	if early, ok := earlyOverride(ctx, s.St, occKey); ok {
 		// Delaying an occurrence moved earlier delays from the early time.
-		o, err := s.occurrence(ctx, occKey)
-		if err != nil {
-			return time.Time{}, err
-		}
 		next := early.Add(d)
 		if next.Before(o.At.Add(time.Duration(cur) * time.Minute)) {
 			if err := SetOverride(ctx, s.St, OvEarly, occKey, next.Format(time.RFC3339), actor); err != nil {
@@ -466,6 +501,9 @@ func (s *Scheduler) Delay(ctx context.Context, occKey string, d, limit time.Dura
 		}
 		total = max(next.Sub(o.At).Truncate(time.Minute), 0)
 		clearEarly = true
+	}
+	if o.wakeAt != nil && !o.At.Add(total).Before(*o.wakeAt) {
+		return time.Time{}, fmt.Errorf("%w: shutdown must be before the paired startup", ErrStepState)
 	}
 	if limit > 0 && total > limit {
 		return time.Time{}, fmt.Errorf("total delay would exceed %s", limit)
@@ -604,6 +642,11 @@ func NextShutdown(ctx context.Context, st *store.Store, loc *time.Location, now 
 	if err != nil {
 		return nil, nil
 	}
+	return NextForSchedules(ctx, st, loc, now, scheds)
+}
+
+// NextForSchedules limits the search to the routines shown on the device.
+func NextForSchedules(ctx context.Context, st *store.Store, loc *time.Location, now time.Time, scheds []model.Schedule) (*Occurrence, *model.Schedule) {
 	var best *Occurrence
 	var bs *model.Schedule
 	for i := range scheds {
@@ -629,6 +672,7 @@ func NextShutdown(ctx context.Context, st *store.Store, loc *time.Location, now 
 					continue
 				}
 				o.At = j.NotBefore
+				o.Early = j.Meta.EarlyFrom != nil
 			} else {
 				if v, ok := GetOverride(ctx, st, OvDelay, o.Key); ok {
 					n, _ := strconv.Atoi(v)
@@ -638,7 +682,12 @@ func NextShutdown(ctx context.Context, st *store.Store, loc *time.Location, now 
 					o.At = t
 				}
 			}
-			if o.At.Before(now) {
+			if o.Early {
+				if warning := o.At.Add(-time.Duration(sc.WarningMin) * time.Minute); warning.Before(o.WarnAt) {
+					o.WarnAt = warning
+				}
+			}
+			if o.At.Before(now) || sc.ActiveSince != nil && o.At.Before(*sc.ActiveSince) || o.wakeAt != nil && !o.At.Before(*o.wakeAt) {
 				continue
 			}
 			if best == nil || o.At.Before(best.At) {
@@ -668,6 +717,9 @@ func (e *Executor) checkSchedule(ctx context.Context, j *Job, inv *Inventory) er
 		return errors.New("schedule changed, disabled or disarmed since planning")
 	}
 	now := e.Now()
+	if j.Kind == "shutdown" && j.Meta.WakeAt != nil && !now.Before(*j.Meta.WakeAt) {
+		return errors.New("paired startup time has arrived")
+	}
 	if !ClockSane(now, j.CreatedAt) || (sc.PauseUntil != nil && now.Before(*sc.PauseUntil)) {
 		return errors.New("schedule paused or clock invalid")
 	}

@@ -102,7 +102,7 @@ func TestObserveUnreachableIsNotOff(t *testing.T) {
 	_, target := fixture(t)
 	target.Secret = func(context.Context) (string, error) { return "wrong", nil }
 	ev, err := Adapter{}.Observe(context.Background(), target)
-	if err == nil || ev.State == model.StateOff || ev.Trusted {
+	if err == nil || ev.State != model.StateUnknown || ev.Trusted {
 		t.Fatal(ev, err)
 	}
 	if _, err := (Adapter{}).Start(context.Background(), target); !errors.Is(err, adapters.ErrUnsupported) {

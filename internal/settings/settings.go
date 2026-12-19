@@ -90,6 +90,14 @@ var Defs = []Def{
 	{Key: "retention.hour_days", Section: "Retention", Label: "Hourly telemetry", Help: "Hourly rollups kept for energy reports.", Type: Int, Default: 730.0, Min: f(30), Max: f(3650), Unit: "days"},
 	{Key: "retention.jobs_days", Section: "Retention", Label: "Finished jobs", Help: "Completed job records kept for review.", Type: Int, Default: 180.0, Min: f(7), Max: f(3650), Unit: "days"},
 
+	{Key: "notify.route_warning", Section: "Notifications", Label: "Before shutdown", Help: "Choose a destination in Phone app → Notifications. App uses ntfy until a phone is paired.", Type: Enum, Default: "app", Options: []string{"app", "ntfy", "off"}, Expert: true},
+	{Key: "notify.route_shutdown", Section: "Notifications", Label: "Shutdown complete", Help: "Choose a destination in Phone app → Notifications. App uses ntfy until a phone is paired.", Type: Enum, Default: "app", Options: []string{"app", "ntfy", "off"}, Expert: true},
+	{Key: "notify.route_startup", Section: "Notifications", Label: "Startup complete", Help: "Choose a destination in Phone app → Notifications. App uses ntfy until a phone is paired.", Type: Enum, Default: "app", Options: []string{"app", "ntfy", "off"}, Expert: true},
+	{Key: "notify.route_failure", Section: "Notifications", Label: "Routine blocked or failed", Help: "Choose a destination in Phone app → Notifications. App uses ntfy until a phone is paired.", Type: Enum, Default: "ntfy", Options: []string{"app", "ntfy", "off"}, Expert: true},
+	{Key: "notify.route_ups", Section: "Notifications", Label: "UPS and outlet events", Help: "Choose whether ntfy sends this alert in Phone app → Notifications.", Type: Enum, Default: "ntfy", Options: []string{"ntfy", "off"}, Expert: true},
+	{Key: "notify.route_progress", Section: "Notifications", Label: "Job progress and step details", Help: "Choose whether ntfy sends this alert in Phone app → Notifications.", Type: Enum, Default: "off", Options: []string{"ntfy", "off"}, Expert: true},
+	{Key: "notify.route_changes", Section: "Notifications", Label: "Schedule changes", Help: "Choose whether ntfy sends this alert in Phone app → Notifications.", Type: Enum, Default: "off", Options: []string{"ntfy", "off"}, Expert: true},
+	{Key: "notify.route_activity", Section: "Notifications", Label: "Sign-ins and controller activity", Help: "Choose whether ntfy sends this alert in Phone app → Notifications.", Type: Enum, Default: "off", Options: []string{"ntfy", "off"}, Expert: true},
 	{Key: "notify.daily_summary", Section: "Notifications", Label: "Daily summary", Help: "Send a short daily summary at 08:00 local time.", Type: Bool, Default: false},
 	{Key: "notify.action_token_min", Section: "Notifications", Label: "Action link lifetime", Help: "Phone action buttons expire after this long or when the plan changes state.", Type: Int, Default: 120.0, Min: f(5), Max: f(720), Unit: "min"},
 	{Key: "notify.retry_max", Section: "Notifications", Label: "Delivery retries", Help: "Retries for a failed notification with exponential backoff. Shutdown safety never depends on delivery.", Type: Int, Default: 3.0, Min: f(0), Max: f(10), Expert: true},
@@ -255,9 +263,10 @@ func unitSuffix(d *Def) string {
 
 // Service caches settings in memory.
 type Service struct {
-	st *store.Store
-	mu sync.RWMutex
-	v  map[string]any
+	st      *store.Store
+	writers sync.Mutex
+	mu      sync.RWMutex
+	v       map[string]any
 	// OnChange is called after a successful update with the changed keys.
 	OnChange func(keys []string)
 }
@@ -270,6 +279,8 @@ func New(ctx context.Context, st *store.Store) (*Service, error) {
 
 // Reload re-reads the store.
 func (s *Service) Reload(ctx context.Context) error {
+	s.writers.Lock()
+	defer s.writers.Unlock()
 	raw, err := s.st.AllSettings(ctx)
 	if err != nil {
 		return err
@@ -320,7 +331,9 @@ func (s *Service) Update(ctx context.Context, in map[string]any) ([]string, erro
 		raw[k] = string(b)
 		norm[k] = c
 	}
+	s.writers.Lock()
 	if err := s.st.SetSettings(ctx, raw); err != nil {
+		s.writers.Unlock()
 		return nil, err
 	}
 	s.mu.Lock()
@@ -328,6 +341,7 @@ func (s *Service) Update(ctx context.Context, in map[string]any) ([]string, erro
 		s.v[k] = v
 	}
 	s.mu.Unlock()
+	s.writers.Unlock()
 	keys := make([]string, 0, len(norm))
 	for k := range norm {
 		keys = append(keys, k)

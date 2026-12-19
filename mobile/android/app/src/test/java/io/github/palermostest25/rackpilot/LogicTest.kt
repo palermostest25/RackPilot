@@ -31,6 +31,28 @@ class LogicTest {
         assertNull(PairLink.parse("rackpilot://pair?u=https%3A%2F%2Fa&c=y&p=short")?.pin)
     }
 
+    @Test
+    fun routingAndReminderLifetime() {
+        val now = Instant.parse("2026-12-19T13:00:00Z")
+        val s = status("""{"alerts":{"shutdown":false,"failure":false},"routine":{"next":{"key":"k","at":"2026-12-19T13:05:00Z"}}}""")
+        val job = JobInfo(id = "j", kind = "shutdown", state = "completed")
+        assertTrue(status("{}").alerts.allows(job))
+        assertTrue(!s.alerts.allows(job))
+        assertTrue(s.alerts.allows(job.copy(kind = "startup")))
+        assertTrue(!s.alerts.allows(job.copy(state = "blocked")))
+        assertTrue(AlertRoutes().allows(job.copy(state = "blocked")))
+        assertTrue(!AlertRoutes().allows(job.copy(dryRun = true)))
+        assertEquals(s, status(json.encodeToString(Status.serializer(), s)))
+        assertEquals("k@" + now.plusSeconds(300).epochSecond, s.reminder(10, now)?.tag)
+        assertNull(s.reminder(0, now))
+        assertNull(s.reminder(10, now.plusSeconds(300)))
+        assertNull(s.copy(alerts = AlertRoutes(warning = false)).reminder(10, now))
+        assertNull(PairLink.parse("rackpilot://pair?u=https://example.invalid&c=ABCD-EFGH&p=short"))
+        assertTrue(!PairLink.validAddress("https://example.invalid/?query"))
+        assertTrue(!PairLink.validAddress("https://user@example.invalid"))
+        assertTrue(!PairLink.validAddress("https://example.invalid:99999"))
+    }
+
     private fun status(body: String) = json.decodeFromString<Status>(body)
 
     @Test
@@ -58,6 +80,8 @@ class LogicTest {
         assertEquals("under a minute", Duration.ofSeconds(20).human())
         assertNull(instant("0001-01-01T00:00:00Z"))
         assertEquals("Tonight", Instant.parse("2026-12-19T16:06:00Z").day(perth, now)) // 00:06 after midnight
+        assertEquals("Today", Instant.parse("2026-12-19T17:00:00Z").day(perth, Instant.parse("2026-12-19T16:30:00Z")))
+        assertEquals("Tomorrow", Instant.parse("2026-12-19T22:00:00Z").day(perth, now))
         assertEquals("Today", Instant.parse("2026-12-19T02:00:00Z").day(perth, now))
     }
 

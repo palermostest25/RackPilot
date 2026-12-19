@@ -98,6 +98,7 @@ import io.github.palermostest25.rackpilot.instant
 import io.github.palermostest25.rackpilot.runtimeText
 import io.github.palermostest25.rackpilot.skippedTonight
 import io.github.palermostest25.rackpilot.zone
+import io.github.palermostest25.rackpilot.tag
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.Duration
@@ -265,7 +266,7 @@ private fun HeroCard(status: Status, hero: Hero, now: Instant) {
                             Text(if (hero.warning) "Shutting down soon" else "${hero.at.day(zone, now)} the rack sleeps at", color = soft, style = MaterialTheme.typography.titleSmall)
                         }
                         Text(hero.at.clock(zone), color = white, style = MaterialTheme.typography.displayLarge.merge(Tabular))
-                        Text("in " + Duration.between(now, hero.at).human(), color = white, style = MaterialTheme.typography.titleLarge.merge(Tabular))
+                        Text(if (hero.at.isAfter(now)) "in " + Duration.between(now, hero.at).human() else "Waiting for an update", color = white, style = MaterialTheme.typography.titleLarge.merge(Tabular))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
                             if (hero.early) Chip("Early")
                             if (hero.delayed) Chip("Delayed")
@@ -281,7 +282,7 @@ private fun HeroCard(status: Status, hero: Hero, now: Instant) {
                     }
                     is Hero.WakingUp -> {
                         Icon(Icons.Rounded.WbSunny, null, tint = white)
-                        Text("Good morning", color = white, style = MaterialTheme.typography.displayMedium)
+                        Text("Starting up", color = white, style = MaterialTheme.typography.displayMedium)
                         Progress(hero.done, hero.total)
                         Text("Starting hosts · ${hero.done} of ${hero.total} steps", color = soft)
                     }
@@ -289,7 +290,7 @@ private fun HeroCard(status: Status, hero: Hero, now: Instant) {
                         Icon(Icons.Rounded.Bedtime, null, tint = Moon)
                         Text("Asleep", color = white, style = MaterialTheme.typography.displayLarge)
                         hero.wake?.let {
-                            Text("Wakes at ${it.clock(zone)} · in ${Duration.between(now, it).human()}", color = white, style = MaterialTheme.typography.titleMedium.merge(Tabular))
+                            Text(if (it.isAfter(now)) "Wakes at ${it.clock(zone)} · in ${Duration.between(now, it).human()}" else "Waiting for wake status", color = white, style = MaterialTheme.typography.titleMedium.merge(Tabular))
                         }
                         hero.since?.let { Text("Off since ${it.clock(zone)}", color = soft) }
                     }
@@ -373,7 +374,9 @@ private fun Controls(
 ) {
     val zone = status.zone()
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        HoldButton("Hold to shut down now", busy = busy == "now", enabled = busy == null, onConfirm = onNow)
+        androidx.compose.runtime.key(hero.tag) {
+            HoldButton("Hold to shut down now", busy = busy == "now", enabled = busy == null, onConfirm = onNow)
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Action(Icons.Rounded.Schedule, "Change time", busy == "set", busy == null, Modifier.weight(1f), onTime)
             Action(Icons.Rounded.SkipNext, "Skip tonight", busy == "skip", busy == null, Modifier.weight(1f), onSkip)
@@ -396,10 +399,19 @@ private fun Action(icon: ImageVector, label: String, busy: Boolean, enabled: Boo
 /** Press and hold for 1.2 seconds; releasing early cancels. */
 @Composable
 fun HoldButton(label: String, busy: Boolean, enabled: Boolean, onConfirm: () -> Unit) {
+    var confirm by remember { mutableStateOf(false) }
     val progress = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
     val shape = RoundedCornerShape(20.dp)
+    if (confirm) {
+        AlertDialog(
+            onDismissRequest = { confirm = false },
+            title = { Text("Shut down now?") },
+            confirmButton = { TextButton(enabled = enabled, onClick = { confirm = false; onConfirm() }) { Text("Shut down") } },
+            dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } },
+        )
+    }
     val scale = 1f - 0.03f * progress.value
     Box(
         Modifier
@@ -408,20 +420,20 @@ fun HoldButton(label: String, busy: Boolean, enabled: Boolean, onConfirm: () -> 
             .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(shape)
             .background(MaterialTheme.colorScheme.error.copy(alpha = if (enabled) 0.16f else 0.08f))
-            .semantics { onClick(label = label) { if (enabled) onConfirm(); true } }
+            .semantics { onClick(label = label) { if (enabled) confirm = true; enabled } }
             .pointerInput(enabled) {
                 if (!enabled) return@pointerInput
                 detectTapGestures(onPress = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    val run = scope.launch {
-                        progress.animateTo(1f, tween(1200, easing = LinearEasing))
-                        haptic.performHapticFeedback(HapticFeedbackType.Confirm)
-                        onConfirm()
-                        progress.snapTo(0f)
-                    }
-                    tryAwaitRelease()
-                    if (progress.value < 1f) {
-                        run.cancel()
+                    // The system animation scale can be zero. Measure the hold separately.
+                    val animation = scope.launch { progress.animateTo(1f, tween(1200, easing = LinearEasing)) }
+                    try {
+                        if (kotlinx.coroutines.withTimeoutOrNull(1200) { tryAwaitRelease() } == null) {
+                            haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                            onConfirm()
+                        }
+                    } finally {
+                        animation.cancel()
                         scope.launch { progress.animateTo(0f, tween(250)) }
                     }
                 })

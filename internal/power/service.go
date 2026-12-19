@@ -38,7 +38,7 @@ type Service struct {
 	mu        sync.RWMutex
 	readings  map[string]nut.Snapshot
 	states    map[string]engine.DomainState
-	blocked   map[string]bool
+	domains   map[string]model.Domain
 	simulated map[string]string
 	commands  sync.Mutex
 	history   history
@@ -49,7 +49,7 @@ type Service struct {
 }
 
 func New(st *store.Store, v *secrets.Vault, b *events.Bus, s *settings.Service, ex *engine.Executor, demo bool) *Service {
-	return &Service{st: st, vault: v, bus: b, cfg: s, ex: ex, demo: demo, readings: map[string]nut.Snapshot{}, states: map[string]engine.DomainState{}, blocked: map[string]bool{}, simulated: map[string]string{}, history: history{}, journals: map[string]journal{}, started: time.Now(), plugs: plugs{clients: map[string]plug{}, readings: map[string]PlugReading{}}}
+	return &Service{st: st, vault: v, bus: b, cfg: s, ex: ex, demo: demo, readings: map[string]nut.Snapshot{}, states: map[string]engine.DomainState{}, domains: map[string]model.Domain{}, simulated: map[string]string{}, history: history{}, journals: map[string]journal{}, started: time.Now(), plugs: plugs{clients: map[string]plug{}, readings: map[string]PlugReading{}}}
 }
 func (s *Service) sources(ctx context.Context) ([]model.NUTSource, error) {
 	a, e := store.List[model.NUTSource](ctx, s.st, store.KindUPSSource)
@@ -87,7 +87,14 @@ func (s *Service) Snapshot() any {
 func (s *Service) Suppressed(id string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return id != "" && s.blocked[id]
+	if id == "" {
+		return false
+	}
+	// Scheduling runs independently of the one-second domain evaluation.
+	// Fail closed before the first evaluation and recheck the latest poll.
+	d, ok := s.domains[id]
+	return !ok || d.Policy.SuppressSchedules && len(d.UPS) > 0 &&
+		(s.states[id].State != engine.OSOnline || !aggregate(d, s.readings, time.Now()).Online)
 }
 func (s *Service) interval(n model.NUTSource) int {
 	if n.PollSec >= 2 {
@@ -176,9 +183,12 @@ func (s *Service) sample(ctx context.Context, n model.NUTSource) ([]nut.Snapshot
 			out = append(out, nut.Snapshot{SourceID: n.ID, UPS: name, Error: "NUT variables unavailable. Check UPS name, driver and permissions."})
 			continue
 		}
+		sampled := time.Now()
 		cmds, _ := client.Commands(ctx, name)
 		rw, _ := client.RWVars(ctx, name)
-		out = append(out, decode(n, name, vars, cmds, rw))
+		r := decode(n, name, vars, cmds, rw)
+		r.At, r.LastGood = sampled, sampled
+		out = append(out, r)
 	}
 	return out, nil
 }
@@ -195,8 +205,10 @@ type poll struct {
 	failures int
 }
 
-func (s *Service) accept(ctx context.Context, res result) bool {
-	failed := false
+// Back off only when the entire source failed. A missing UPS must not
+// slow down monitoring of other units served by the same upsd.
+func (s *Service) accept(ctx context.Context, res result) (allFailed bool) {
+	allFailed = true
 	for i, name := range res.source.UPS {
 		key := res.source.ID + "/" + name
 		s.mu.RLock()
@@ -207,7 +219,6 @@ func (s *Service) accept(ctx context.Context, res result) bool {
 			r = res.readings[i]
 		}
 		if res.err != nil || !r.Connected {
-			failed = true
 			msg := r.Error
 			if res.err != nil {
 				msg = res.err.Error()
@@ -223,6 +234,7 @@ func (s *Service) accept(ctx context.Context, res result) bool {
 				s.event(ctx, key, model.SevWarning, "ups.disconnected", msg)
 			}
 		} else {
+			allFailed = false
 			if !old.Connected || r.Status.Raw != old.Status.Raw || r.Alarm != old.Alarm {
 				sev := model.SevNotice
 				if r.Status.ReplaceBatt || r.Status.Overload || r.Status.OnBattery || r.Status.Bypass || r.Alarm != "" {
@@ -239,7 +251,7 @@ func (s *Service) accept(ctx context.Context, res result) bool {
 		s.readings[key] = r
 		s.mu.Unlock()
 	}
-	return failed
+	return allFailed
 }
 func (s *Service) Run(ctx context.Context) {
 	ticker := time.NewTicker(time.Second)

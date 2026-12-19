@@ -71,7 +71,7 @@ func (p shellyPlug) read(ctx context.Context) (PlugReading, error) {
 	if err != nil {
 		return PlugReading{}, err
 	}
-	return PlugReading{DeviceID: i.ID, Model: i.Model, Name: i.Name, On: st.Output, Metered: true, PowerW: st.PowerW, TotalWh: st.Energy.TotalWh}, nil
+	return PlugReading{DeviceID: i.ID, Model: i.Model, Name: i.Name, On: st.Output, Metered: st.Metered, PowerW: st.PowerW, TotalWh: st.Energy.TotalWh}, nil
 }
 func (p shellyPlug) set(ctx context.Context, on bool) error { return p.c.Switch(ctx, p.channel, on) }
 func (p shellyPlug) close()                                 { p.c.Close() }
@@ -213,30 +213,14 @@ func (s *Service) plugState(ctx context.Context, o model.Outlet) (string, error)
 
 // switchPlug runs after the shared outlet protections in switchBank.
 func (s *Service) switchPlug(ctx context.Context, o model.Outlet, d model.Domain, want string) error {
-	all, err := store.List[model.Outlet](ctx, s.st, store.KindOutlet)
-	if err != nil {
-		return err
-	}
-	for _, a := range all {
-		if a.ID != o.ID && a.SmartPlug() && (a.DeviceID == o.DeviceID || a.Host == o.Host && a.Index == o.Index) {
-			return errors.New("another outlet is bound to the same plug")
-		}
-	}
-	// Restoring power while the UPS is on battery would drain it.
-	if want == "on" {
-		s.mu.RLock()
-		for _, u := range d.UPS {
-			r := s.readings[u.SourceID+"/"+u.UPS]
-			if !r.Connected || time.Since(r.LastGood) > 2*time.Minute || r.Status.OnBattery || r.Status.FSD || r.Status.LowBattery {
-				s.mu.RUnlock()
-				return errors.New("requires fresh UPS data showing healthy mains before restoring power")
-			}
-		}
-		s.mu.RUnlock()
-	}
 	r, err := s.readPlug(ctx, o)
 	if err != nil {
 		return err
+	}
+	// Check after the potentially slow device read. Every configured UPS
+	// must still report mains within this domain's freshness window.
+	if want == "on" && len(d.UPS) > 0 && !s.MainsOK(d) {
+		return errors.New("requires fresh UPS data showing healthy mains before restoring power")
 	}
 	if (want == "on") == r.On {
 		return nil
@@ -411,8 +395,11 @@ func (s *Service) CheckRoutine(d model.Domain, o model.Outlet) error {
 	if len(d.UPS) > 0 && !online {
 		return errors.New("Wait for fresh UPS readings on mains power.")
 	}
-	r, ok := s.plugReadings()[o.ID]
-	if !ok || r.Error != "" || r.DeviceID != o.DeviceID || time.Since(r.At) > 2*time.Minute || !r.On {
+	s.plugs.mu.Lock()
+	r, ok := s.plugs.readings[o.ID]
+	s.plugs.mu.Unlock()
+	age := time.Since(r.At)
+	if !ok || r.Error != "" || r.DeviceID != o.DeviceID || age < 0 || age > 2*time.Minute || !r.On {
 		return errors.New("Check that the saved plug is connected, on and reporting.")
 	}
 	if r.Metered && r.PowerW <= 0 {

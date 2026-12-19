@@ -1,3 +1,4 @@
+import {currentState} from './routine'
 import {useState,useEffect} from 'react'
 import {ArrowUpRight,BatteryCharging,Clock3,PlugZap,Zap,Server,ShieldCheck,CalendarClock,Activity,Leaf} from 'lucide-react'
 import {api,admin,type Props} from './shared'
@@ -10,7 +11,7 @@ function Meter({label,value,note,icon:Icon,pct}:{label:string,value:string,note:
 export default function Overview({data:d}:Props){
  const [index,set]=useState(0),[report,show]=useState<any>()
  const ups=d.power?.ups||[],u=ups[index]||ups[0],valid=u?.connected&&!u.stale
- const online=d.systems.filter((x:any)=>['on','ready'].includes(d.observations[x.id]?.state)).length
+ const online=d.systems.filter((x:any)=>['on','ready'].includes(currentState(d,x.id))).length
  const active=d.jobs.filter((j:any)=>['pending','running','blocked'].includes(j.state))
  const next=d.upcoming.find((o:any)=>!o.skipped)
  const s=d.schedules.find((x:any)=>x.id===next?.schedule_id)
@@ -34,7 +35,7 @@ export default function Overview({data:d}:Props){
  <div className="grid">
  <section className="card"><div className="between"><h2><Server size={18}/> Systems</h2><a href="#systems">Inventory <ArrowUpRight size={15}/></a></div>
  <div className="row"><div className="stat">{online} / {d.systems.length}</div><span className="muted">online</span></div>
- {d.systems.slice(0,7).map((x:any)=><div className="between item" key={x.id}><div className="row"><strong>{x.name}</strong>{(x.always_on||x.control_plane)&&<ShieldCheck aria-label="Protected" className="good" size={16}/>}<small>{x.kind.replaceAll('_',' ')}</small></div><Badge value={d.observations[x.id]?.state}/></div>)}
+ {d.systems.slice(0,7).map((x:any)=><div className="between item" key={x.id}><div className="row"><strong>{x.name}</strong>{(x.always_on||x.control_plane)&&<ShieldCheck aria-label="Protected" className="good" size={16}/>}<small>{x.kind.replaceAll('_',' ')}</small></div><Badge value={currentState(d,x.id)}/></div>)}
  </section>
  <div className="stack">
  <section className="card stack"><div className="between"><h2><CalendarClock size={19}/> Next action</h2><a href="#schedules">Schedules <ArrowUpRight size={15}/></a></div>

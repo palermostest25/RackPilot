@@ -3,6 +3,9 @@ package power
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -80,9 +83,14 @@ func TestTapoPlugConnectBindSwitch(t *testing.T) {
 	if err := r.s.On(ctx, o); err == nil || f.On() {
 		t.Fatal("restored power without UPS data")
 	}
-	r.feed("OB", 80, time.Now())
-	if err := r.s.On(ctx, o); err == nil || f.On() {
-		t.Fatal("restored power on battery")
+	for _, tc := range []struct {
+		status string
+		offset time.Duration
+	}{{"OB", 0}, {"OFF", 0}, {"OL OFF", 0}, {"", 0}, {"OL", -31 * time.Second}, {"OL", time.Minute}} {
+		r.feed(tc.status, 80, time.Now().Add(tc.offset))
+		if err := r.s.On(ctx, o); err == nil || f.On() {
+			t.Fatalf("restored power with invalid mains evidence %+v", tc)
+		}
 	}
 	r.feed("OL", 100, time.Now())
 	if err := r.s.On(ctx, o); err != nil || !f.On() {
@@ -176,7 +184,21 @@ func TestOutagePolicyCutsAndRestoresOutlets(t *testing.T) {
 	if !found || !job.Meta.OutletCut {
 		t.Fatalf("outage shutdown has no outlet cut: %+v", job.Plan.Steps)
 	}
-	if got := recoveryOutlets(mustInv(t, r), "rack"); len(got) != 1 || got[0] != "strip" {
+	inv := mustInv(t, r)
+	job.DryRun, job.State = false, engine.JobCompleted
+	targets := []string{"vm"}
+	if got := recoveryOutlets(inv, "rack", job, targets); len(got) != 0 {
+		t.Fatalf("unexecuted cut restored %v", got)
+	}
+	for i := range job.Steps {
+		if job.Steps[i].Action == engine.ActOutletOff {
+			job.Steps[i].State = engine.StepDone
+		}
+	}
+	if got := recoveryOutlets(inv, "rack", job, nil); len(got) != 0 {
+		t.Fatalf("restored an outlet with no selected loads %v", got)
+	}
+	if got := recoveryOutlets(inv, "rack", job, targets); len(got) != 1 || got[0] != "strip" {
 		t.Fatalf("recovery outlets %v", got)
 	}
 	d.Policy.OutletCut = false
@@ -208,4 +230,34 @@ func mustInv(t *testing.T, r *rig) *engine.Inventory {
 		t.Fatal(err)
 	}
 	return inv
+}
+
+func TestShellyMissingPowerCannotSatisfyStandbyLimit(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var rpc struct {
+			ID     int
+			Method string
+		}
+		if err := json.NewDecoder(req.Body).Decode(&rpc); err != nil {
+			t.Error(err)
+			return
+		}
+		result := map[string]any{"id": "demo", "gen": 2}
+		if rpc.Method == "Switch.GetStatus" {
+			result = map[string]any{"id": 0, "output": true}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": rpc.ID, "result": result})
+	}))
+	defer server.Close()
+	r, o := plugRig(t, "shelly", server.Listener.Addr().String())
+	o.DeviceID = "demo"
+	p, err := dial(t.Context(), o, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.close()
+	r.s.plugs.clients[r.s.plugKey(o)] = p
+	if _, err := r.s.PowerW(t.Context(), o); err == nil || !strings.Contains(err.Error(), "does not meter") {
+		t.Fatalf("missing meter was treated as standby power: %v", err)
+	}
 }

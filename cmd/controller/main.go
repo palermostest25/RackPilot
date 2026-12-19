@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -106,7 +107,7 @@ func run() error {
 		if *initDB {
 			return errors.New("choose either restore or init")
 		}
-		b, e := os.ReadFile(*restore)
+		b, e := readArchive(*restore)
 		if e != nil {
 			return e
 		}
@@ -189,4 +190,33 @@ func run() error {
 	shutdown, stop := context.WithTimeout(context.Background(), 12*time.Second)
 	defer stop()
 	return srv.Shutdown(shutdown)
+}
+
+// Reject oversized archives before allocating their contents on small hosts.
+func readArchive(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if info.Size() > backup.MaxFileSize {
+		return nil, errors.New("backup exceeds 128 MiB limit")
+	}
+	// Preserve support for pipes while bounding streams without a known size.
+	if !info.Mode().IsRegular() {
+		b, err := io.ReadAll(io.LimitReader(f, backup.MaxFileSize+1))
+		if len(b) > backup.MaxFileSize {
+			return nil, errors.New("backup exceeds 128 MiB limit")
+		}
+		return b, err
+	}
+	b := make([]byte, info.Size())
+	if _, err = io.ReadFull(f, b); err != nil {
+		return nil, err
+	}
+	return b, nil
 }

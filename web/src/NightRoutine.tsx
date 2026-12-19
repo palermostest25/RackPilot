@@ -2,23 +2,17 @@ import { useState } from "react";
 import { Timer, Server } from "lucide-react";
 import { api, notify, operator, type Props } from "./shared";
 import { Action, Badge, when } from "./ui";
-import { failureReason } from "./routine";
+import { currentState, failureReason, remainingDelay } from "./routine";
 import { Form, save } from "./ui";
 
-function currentState(data: any, id: string) {
-  const obs = data.observations[id];
-  const age = Date.now() - Date.parse(obs?.at);
-  const limit = Math.max(
-    60,
-    2 * (data.settings["telemetry.inventory_poll_sec"] || 30),
-  );
-  return age >= -5000 && age <= limit * 1000 ? obs.state : "unknown";
-}
-
 function GuestStatus({ data, guests }: { data: any; guests: any[] }) {
-  const stopped = guests.filter((g) => currentState(data, g.id) === "off");
-  const running = guests.filter((g) =>
-    ["on", "ready"].includes(currentState(data, g.id)),
+  const readings = guests.map((g) => ({
+    ...g,
+    state: currentState(data, g.id),
+  }));
+  const stopped = readings.filter((g) => g.state === "off");
+  const running = readings.filter((g) =>
+    ["on", "ready"].includes(g.state),
   ).length;
   const unknown = guests.length - running - stopped.length;
   return (
@@ -27,12 +21,12 @@ function GuestStatus({ data, guests }: { data: any; guests: any[] }) {
         {running} running · {stopped.length} stopped
         {unknown > 0 && " · " + unknown + " unconfirmed"}
       </summary>
-      {guests.map((g) => (
+      {readings.map((g) => (
         <div className="between item" key={g.id}>
           <span>
             {g.vmid} · {g.name}
           </span>
-          <Badge value={currentState(data, g.id)} />
+          <Badge value={g.state} />
         </div>
       ))}
     </details>
@@ -122,12 +116,15 @@ export function DirectRoutine({ data, rule, refresh }: Props & { rule: any }) {
         {pending ? (
           <div className="notice warn stack">
             <strong>Shutdown at {when(pending.not_before, zone)}</strong>
-            <span>Runs automatically unless you skip or delay.</span>
+            <span>
+              {live ? "Runs automatically." : "Automation is off."}
+              {rule.start_enabled &&
+                " Skipping also cancels the paired startup."}
+            </span>
             {operator(data) && (
               <div className="row">
                 {decision("skip", "Skip tonight")}
-                {pending.meta.delayed_min + 120 <=
-                  data.settings["scheduler.max_delay_min"] &&
+                {remainingDelay(data, pending) >= 120 &&
                   decision("delay", "Delay 2 hours")}
               </div>
             )}
@@ -141,6 +138,8 @@ export function DirectRoutine({ data, rule, refresh }: Props & { rule: any }) {
             {upcoming && (
               <p>
                 Next {upcoming.kind} · {when(upcoming.at, zone)}
+                {upcoming.planned &&
+                  (upcoming.early ? " · early" : " · delayed")}
               </p>
             )}
             {live && upcoming?.kind === "shutdown" && rule.warning_min > 0 && (
@@ -208,10 +207,18 @@ export function DirectRoutine({ data, rule, refresh }: Props & { rule: any }) {
           </div>
         ))}
         <div className="row">
-          <a className="button primary" href="#test-run">
-            <Timer size={16} />
-            10-minute test
-          </a>
+          {live &&
+            rule.start_enabled &&
+            !rule.block_if_warning_undelivered &&
+            !busy && (
+              <a
+                className="button primary"
+                href={`#test-run?schedule=${encodeURIComponent(rule.id)}`}
+              >
+                <Timer size={16} />
+                10-minute test
+              </a>
+            )}
           {!busy && !editing && rule.start_enabled && (
             <button onClick={() => edit(true)}>Edit times</button>
           )}

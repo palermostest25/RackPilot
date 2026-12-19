@@ -398,3 +398,105 @@ func TestPhoneActionTokensAreSingleUseAndExpire(t *testing.T) {
 		t.Fatalf("outcome %q %v", outcome, err)
 	}
 }
+
+func TestNtfyRoutingDeduplicatesAndSuppressesChatter(t *testing.T) {
+	s := newService(t)
+	ctx := context.Background()
+	sc := model.Schedule{ID: "night", Name: "Night", Enabled: true}
+	if err := s.st.Put(ctx, store.KindSchedule, sc.ID, sc); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UnixMilli()
+	addJob := func(id, kind, occ string, dry int) {
+		t.Helper()
+		_, err := s.st.DB.ExecContext(ctx, `INSERT INTO jobs(id,kind,occurrence_key,state,dry_run,reason,priority,requested_by,policy_version,created_at,updated_at,not_before,snapshot,plan,summary) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			id, kind, occ, "pending", dry, "test", 50, "scheduler", 1, now, now, now, "{}", "{}", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	addJob("j_down", "shutdown", "sched:night:2026-12-20:shutdown", 0)
+	addJob("j_up", "startup", "sched:night:2026-12-20:startup", 0)
+	addJob("j_test", "shutdown", "test-down:1", 0)
+
+	// Noisy activity/progress/changes are off by default; UPS and critical still pass.
+	for _, ev := range []events.Event{
+		{Category: "auth.login", Severity: model.SevNotice},
+		{Category: "api.plan", Severity: model.SevNotice},
+		{Category: "controller.started", Severity: model.SevNotice},
+		{Category: "update.requested", Severity: model.SevNotice},
+		{Category: "job.created", Severity: model.SevNotice, JobID: "j_down"},
+		{Category: "job.started", Severity: model.SevNotice, JobID: "j_down"},
+		{Category: "step.blocked", Severity: model.SevWarning, JobID: "j_down"},
+		{Category: "schedule.delayed", Severity: model.SevNotice},
+		{Category: "job.delayed", Severity: model.SevNotice, JobID: "j_down"},
+		{Category: "mobile.paired", Severity: model.SevNotice},
+	} {
+		if s.routeNtfy(ctx, ev) {
+			t.Errorf("noisy event %s allowed by default", ev.Category)
+		}
+	}
+	for _, ev := range []events.Event{
+		{Category: "ups.on_battery", Severity: model.SevWarning},
+		{Category: "job.failed", Severity: model.SevWarning, JobID: "j_down"},
+		{Category: "job.failed", Severity: model.SevWarning, JobID: "j_test"},
+		{Category: "step.critical", Severity: model.SevCritical, JobID: "j_down"},
+		{Category: "backup.failed", Severity: model.SevNotice},
+	} {
+		if !s.routeNtfy(ctx, ev) {
+			t.Errorf("important event %s suppressed by default", ev.Category)
+		}
+	}
+
+	// Unpaired: routes set to "app" fall back to ntfy.
+	if !s.routeNtfy(ctx, events.Event{Category: "schedule.warning", Severity: model.SevWarning, JobID: "j_down"}) {
+		t.Fatal("unpaired warning did not fall back to ntfy")
+	}
+	if !s.routeNtfy(ctx, events.Event{Category: "job.completed", Severity: model.SevNotice, JobID: "j_down"}) {
+		t.Fatal("unpaired shutdown completion did not fall back to ntfy")
+	}
+
+	// Once a phone is paired, "app" routes suppress ntfy to prevent duplicate alerts.
+	if _, err := s.st.DB.ExecContext(ctx, `INSERT INTO devices(id,name,platform,token_hash,created_at,created_by,last_seen) VALUES('d1','Phone','ios','h',?, 'owner', ?)`, now, now); err != nil {
+		t.Fatal(err)
+	}
+	if s.routeNtfy(ctx, events.Event{Category: "schedule.warning", Severity: model.SevWarning, JobID: "j_down"}) {
+		t.Fatal("paired warning still sent to ntfy")
+	}
+	if s.routeNtfy(ctx, events.Event{Category: "job.completed", Severity: model.SevNotice, JobID: "j_down"}) {
+		t.Fatal("paired shutdown completion still sent to ntfy")
+	}
+	if s.routeNtfy(ctx, events.Event{Category: "job.completed", Severity: model.SevNotice, JobID: "j_up"}) {
+		t.Fatal("paired startup completion still sent to ntfy")
+	}
+	// Routine failures default to ntfy even when paired, and test runs never suppress ntfy.
+	if !s.routeNtfy(ctx, events.Event{Category: "job.failed", Severity: model.SevWarning, JobID: "j_down"}) {
+		t.Fatal("paired failure suppressed from ntfy")
+	}
+	if !s.routeNtfy(ctx, events.Event{Category: "schedule.warning", Severity: model.SevWarning, JobID: "j_test"}) {
+		t.Fatal("test run warning suppressed from ntfy")
+	}
+
+	// A schedule requiring a warning delivery receipt forces ntfy even when routed to app or off.
+	sc.BlockIfWarningUndelivered = true
+	if err := s.st.Put(ctx, store.KindSchedule, sc.ID, sc); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.cfg.Update(ctx, map[string]any{"notify.route_warning": "off"}); err != nil {
+		t.Fatal(err)
+	}
+	if !s.routeNtfy(ctx, events.Event{Category: "schedule.warning", Severity: model.SevWarning, JobID: "j_down"}) {
+		t.Fatal("receipt-required warning suppressed from ntfy")
+	}
+
+	// Explicit opt-in re-enables activity or progress on ntfy.
+	if _, err := s.cfg.Update(ctx, map[string]any{"notify.route_activity": "ntfy", "notify.route_progress": "ntfy"}); err != nil {
+		t.Fatal(err)
+	}
+	if !s.routeNtfy(ctx, events.Event{Category: "auth.login", Severity: model.SevNotice}) {
+		t.Fatal("opted-in auth.login suppressed")
+	}
+	if !s.routeNtfy(ctx, events.Event{Category: "job.started", Severity: model.SevNotice, JobID: "j_down"}) {
+		t.Fatal("opted-in job.started suppressed")
+	}
+}

@@ -27,10 +27,10 @@ func (s *Scheduler) TestRun(ctx context.Context, id, actor string, start bool) (
 	if sc.BlockIfWarningUndelivered {
 		return nil, errors.New("this schedule requires advance delivery of its scheduled warning")
 	}
-	for _, o := range Occurrences(sc, s.Loc(), now.Add(-24*time.Hour), now.Add(2*time.Hour)) {
-		if o.Skipped == "" && o.Kind == "shutdown" && !o.At.Before(now) && o.WarnAt.Before(now.Add(90*time.Minute)) {
-			return nil, errors.New("too close to the scheduled shutdown")
-		}
+	// Check the effective time, including an early shutdown moved into the
+	// test window and warnings that start hours before their shutdown.
+	if o, _ := NextShutdown(ctx, s.St, s.Loc(), now); o != nil && o.WarnAt.Before(now.Add(90*time.Minute)) {
+		return nil, errors.New("too close to the scheduled shutdown")
 	}
 	var busy bool
 	if err := s.St.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM jobs WHERE dry_run=0 AND

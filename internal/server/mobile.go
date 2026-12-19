@@ -17,6 +17,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -115,7 +116,7 @@ func (a *App) registerMobile() {
 
 // phones handles the admin side: create a pairing code, revoke a phone.
 func (a *App) phones(r *http.Request, u user) (any, error) {
-	var q struct{ Action, ID string }
+	var q struct{ Action, ID, Code string }
 	if err := decode(r, &q); err != nil {
 		return nil, err
 	}
@@ -148,6 +149,9 @@ func (a *App) phones(r *http.Request, u user) (any, error) {
 			return nil, err
 		}
 		return object{"code": code, "link": link, "url": base, "pin": pin, "expires": now.Add(pairTTL), "qr": "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)}, nil
+	case "cancel":
+		_, err := a.st.DB.ExecContext(ctx, "DELETE FROM pair_codes WHERE hash=? AND created_by=? AND used_at=0", hash(normalizeCode(q.Code)), u.Username)
+		return nil, err
 	case "revoke":
 		res, err := a.st.DB.ExecContext(ctx, "DELETE FROM devices WHERE id=?", q.ID)
 		if err != nil {
@@ -319,7 +323,7 @@ func (a *App) mobileStatus(ctx context.Context) (object, error) {
 			}
 		}
 		routine["skipped"] = skipped
-		if o, s := engine.NextShutdown(ctx, a.st, loc, now); o != nil && s.ID == sc.ID {
+		if o, s := engine.NextForSchedules(ctx, a.st, loc, now, []model.Schedule{*sc}); o != nil && s.ID == sc.ID {
 			n := mobileOcc{Key: o.Key, At: o.At, Planned: o.Planned}
 			if w, ok := wakes[o.Date]; ok && sc.StartEnabled {
 				n.WakeAt = &w
@@ -329,6 +333,12 @@ func (a *App) mobileStatus(ctx context.Context) (object, error) {
 		hostIDs = inv.Expand(sc.Targets)
 	}
 	out["routine"] = routine
+	// Keep full job information available even if its notification is muted.
+	alerts := map[string]bool{}
+	for _, kind := range []string{"warning", "shutdown", "startup", "failure"} {
+		alerts[kind] = a.cfg.AlertDestination(kind, true, sc != nil && sc.BlockIfWarningUndelivered) == "app"
+	}
+	out["alerts"] = alerts
 
 	// Active and last schedule jobs.
 	jobs, err := engine.ListJobs(ctx, a.st, false, 30)
@@ -336,7 +346,11 @@ func (a *App) mobileStatus(ctx context.Context) (object, error) {
 		return nil, err
 	}
 	for _, j := range jobs {
-		if !strings.HasPrefix(j.OccurrenceKey, "sched:") {
+		if out["job"] != nil && out["last"] != nil {
+			break
+		}
+		active := j.State == engine.JobPending || j.State == engine.JobRunning || j.State == engine.JobBlocked
+		if sc == nil || j.DryRun || !strings.HasPrefix(j.OccurrenceKey, "sched:"+sc.ID+":") || (active && out["job"] != nil) || (!active && out["last"] != nil) {
 			continue
 		}
 		full, err := engine.LoadJob(ctx, a.st, j.ID)
@@ -367,14 +381,15 @@ func (a *App) mobileStatus(ctx context.Context) (object, error) {
 	// Hosts in the routine and guest totals.
 	hosts := []object{}
 	sort.Strings(hostIDs)
+	fresh := max(time.Minute, 2*a.cfg.Duration("telemetry.inventory_poll_sec", time.Second))
 	running, total := 0, 0
 	for _, id := range inv.SortedIDs() {
 		s := inv.Systems[id]
 		state := model.StateUnknown
-		if o, ok := a.ex.Obs.Cached(id); ok {
+		if o, ok := a.ex.Obs.Cached(id); ok && !o.At.After(now.Add(5*time.Second)) && now.Sub(o.At) <= fresh {
 			state = o.State
 		}
-		if s.ParentID != "" || s.Kind == model.KindGuest {
+		if (s.ParentID != "" || s.Kind == model.KindGuest) && (slices.Contains(hostIDs, s.ParentID) || slices.Contains(hostIDs, id)) {
 			total++
 			if state == model.StateOn || state == model.StateReady {
 				running++
@@ -384,7 +399,7 @@ func (a *App) mobileStatus(ctx context.Context) (object, error) {
 	for _, id := range hostIDs {
 		if s, ok := inv.Systems[id]; ok {
 			state := model.StateUnknown
-			if o, ok := a.ex.Obs.Cached(id); ok {
+			if o, ok := a.ex.Obs.Cached(id); ok && !o.At.After(now.Add(5*time.Second)) && now.Sub(o.At) <= fresh {
 				state = o.State
 			}
 			hosts = append(hosts, object{"id": id, "name": s.Name, "state": state})
@@ -429,7 +444,7 @@ func (a *App) mobileRoutine(w http.ResponseWriter, r *http.Request, p phone) {
 	var err error
 	switch q.Action {
 	case "now":
-		// One minute's notice: the warning still reaches ntfy, and the
+		// One minute's notice: the selected channel can warn, and the
 		// phone can still change its mind.
 		_, err = a.sc.Early(ctx, q.Key, time.Now().Add(time.Minute), actor)
 	case "set":
@@ -467,18 +482,28 @@ func (a *App) mobileRoutine(w http.ResponseWriter, r *http.Request, p phone) {
 
 // setShutdown moves an occurrence to any time: earlier or later.
 func (a *App) setShutdown(ctx context.Context, key string, at time.Time, limit time.Duration, actor string) error {
-	if at.IsZero() {
-		return errors.New("choose a time")
+	if !at.Truncate(time.Minute).After(time.Now()) {
+		return errors.New("choose a future time")
 	}
 	cur := time.Time{}
 	if j, err := engine.JobByOccurrence(ctx, a.st, key); err != nil {
 		return err
 	} else if j != nil {
 		cur = j.NotBefore
-	} else if o, _ := engine.NextShutdown(ctx, a.st, a.cfg.Location(), time.Now()); o != nil && o.Key == key {
-		cur = o.At
 	} else {
-		return errors.New("that shutdown is no longer coming up")
+		parts := strings.Split(key, ":")
+		if len(parts) != 4 {
+			return errors.New("invalid shutdown")
+		}
+		sc, err := store.Get[model.Schedule](ctx, a.st, store.KindSchedule, parts[1])
+		if err != nil {
+			return err
+		}
+		o, _ := engine.NextForSchedules(ctx, a.st, a.cfg.Location(), time.Now(), []model.Schedule{sc})
+		if o == nil || o.Key != key {
+			return errors.New("that shutdown is no longer coming up")
+		}
+		cur = o.At
 	}
 	at = at.Truncate(time.Minute)
 	if at.Before(cur) {

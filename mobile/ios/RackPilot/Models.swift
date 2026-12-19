@@ -86,7 +86,34 @@ struct Ups: Codable, Equatable {
     var loadW: Double?
 }
 
+struct AlertRoutes: Codable, Equatable {
+    var warning: Bool?
+    var shutdown: Bool?
+    var startup: Bool?
+    var failure: Bool?
+
+    func allows(_ job: JobInfo) -> Bool {
+        guard job.dryRun != true else { return false }
+        switch job.state {
+        case "blocked", "failed", "aborted": return failure != false
+        case "completed": return (job.kind == "shutdown" && shutdown != false) || (job.kind == "startup" && startup != false)
+        default: return false
+        }
+    }
+
+    var description: String {
+        var names = [String]()
+        if warning != false { names.append("shutdown warnings") }
+        if shutdown != false { names.append("shutdown results") }
+        if startup != false { names.append("startup results") }
+        if failure != false { names.append("failures and blocked jobs") }
+        return names.isEmpty ? "none" : names.joined(separator: ", ")
+    }
+}
+
 struct Status: Codable, Equatable {
+    var alerts: AlertRoutes?
+    var routes: AlertRoutes { alerts ?? AlertRoutes() }
     var serverTime: String?
     var timezone: String?
     var version: String?
@@ -176,7 +203,7 @@ extension Date {
         let diff = cal.dateComponents([.day], from: today, to: d).day ?? 0
         // Within the coming night (evening to early morning) reads as tonight.
         let hour = cal.component(.hour, from: self)
-        if self > now, timeIntervalSince(now) < 12 * 3600, hour >= 17 || hour < 6 { return "Tonight" }
+        if diff == 1, cal.component(.hour, from: now) >= 17, hour < 6 { return "Tonight" }
         switch diff {
         case 0: return self > now && cal.component(.hour, from: self) >= 17 ? "Tonight" : "Today"
         case 1: return "Tomorrow"
@@ -206,6 +233,14 @@ struct PairLink: Equatable {
     var code: String
     var pin: String?
 
+    static func validAddress(_ url: String) -> Bool {
+        guard let c = URLComponents(string: url), ["https", "http"].contains(c.scheme ?? ""),
+              c.host?.isEmpty == false, c.user == nil, c.password == nil,
+              c.query == nil, c.fragment == nil, c.url != nil,
+              !url.contains(where: { $0.isWhitespace || $0 == "\\" }) else { return false }
+        return (1...65535).contains(c.port ?? 443)
+    }
+
     /// rackpilot://pair?u=<server>&c=<code>&p=<sha256 of the TLS certificate>
     static func parse(_ text: String) -> PairLink? {
         guard let c = URLComponents(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
@@ -214,8 +249,9 @@ struct PairLink: Equatable {
         guard var url = q["u"], let code = q["c"], !code.isEmpty,
               url.hasPrefix("https://") || url.hasPrefix("http://") else { return nil }
         while url.hasSuffix("/") { url.removeLast() }
-        var pin = q["p"]?.lowercased()
-        if let p = pin, p.count != 64 || !p.allSatisfy({ $0.isHexDigit }) { pin = nil }
+        guard validAddress(url), code.range(of: "^[A-Za-z2-9]{4}-?[A-Za-z2-9]{4}$", options: .regularExpression) != nil else { return nil }
+        let pin = q["p"]?.lowercased()
+        if let p = pin, !url.hasPrefix("https://") || p.count != 64 || !p.allSatisfy({ $0.isHexDigit }) { return nil }
         return PairLink(url: url, code: code, pin: pin)
     }
 }
