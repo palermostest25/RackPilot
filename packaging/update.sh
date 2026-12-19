@@ -64,4 +64,14 @@ main() {
   report_install "$rc"
 }
 
-if [[ ${BASH_SOURCE[0]} == "$0" ]]; then main "$@"; fi
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  # Run from a copy in tmpfs. Bash keeps its script open, and the upgrade
+  # replaces this file: an open, deleted file on the root filesystem makes
+  # a PiKVM's read-only remount fail with "mount point is busy".
+  if [[ $0 != "$state/update-run.sh" ]]; then
+    install -d -m 0755 "$state"
+    install -m 0700 "$0" "$state/update-run.sh"
+    exec /usr/bin/env bash "$state/update-run.sh" "$@"
+  fi
+  main "$@"
+fi

@@ -16,6 +16,11 @@ trap 'rm -rf "$work"' EXIT
   if report_install 1 >/dev/null; then exit 1; fi
   grep -q '^v9.9.9 failed installer upgrade failed' "$work/status"
 )
+# The updater re-executes from its state directory (tmpfs on PiKVM), so the
+# upgrade can replace the installed script without blocking a read-only root.
+sed "s|^state=.*|state=$work/upd|; s|^request=.*|request=$work/no-request|" packaging/update.sh >"$work/update.sh"
+bash "$work/update.sh"
+test -x "$work/upd/update-run.sh"
 CGO_ENABLED=0 go build -o "$work/rackpilot" ./cmd/controller
 "$work/rackpilot" -self-test
 "$work/rackpilot" -data "$work/data" -init
