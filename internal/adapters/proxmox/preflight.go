@@ -28,9 +28,10 @@ func verifyGuest(ctx context.Context, c *Client, r *Resource) error {
 	return nil
 }
 
-// A VNC viewer has no VM power or storage operation in flight.
+// A console connection is not itself a power or storage task. Any jobs
+// launched through it still appear separately and remain blockers.
 func activeTask(t Task) bool {
-	return t.Type != "vncproxy" && (t.Status == "" || strings.EqualFold(t.Status, "running"))
+	return t.Type != "vncproxy" && t.Type != "vncshell" && (t.Status == "" || strings.EqualFold(t.Status, "running"))
 }
 
 func checkCluster(ctx context.Context, c *Client, node string, removing bool) error {
@@ -181,17 +182,8 @@ func PreflightNodeShutdown(ctx context.Context, c *Client, node string, fullClus
 			return &BlockedError{"review HA maintenance for " + service.SID + " before node shutdown"}
 		}
 	}
-	tasks, err := c.Tasks(ctx, node, 0, true, 100)
-	if err != nil {
+	if err := checkNodeTasks(ctx, c, node); err != nil {
 		return err
-	}
-	if len(tasks) >= 100 {
-		return &BlockedError{"node task list may be incomplete"}
-	}
-	for _, task := range tasks {
-		if activeTask(task) {
-			return &BlockedError{"active node task: " + task.Type}
-		}
 	}
 	// Compare the cluster view with direct, node-local inventories. A newly
 	// started or migrated guest in either view vetoes the host command.
@@ -229,6 +221,35 @@ func PreflightNodeShutdown(ctx context.Context, c *Client, node string, fullClus
 			if g.Status != "stopped" || g.Lock != "" {
 				return &BlockedError{fmt.Sprintf("local %s %d on %s is %s or locked", typ, g.VMID, node, g.Status)}
 			}
+		}
+	}
+	return nil
+}
+
+// CheckNodeTasks can run before draining guests. The final node preflight
+// repeats this check because new work may arrive during a shutdown.
+func (a NodeAdapter) CheckNodeTasks(ctx context.Context, t adapters.Target) error {
+	c, err := a.Pool.Client(ctx, t.Integration, t.Secret)
+	if err != nil {
+		return err
+	}
+	return checkNodeTasks(ctx, c, nodeName(t))
+}
+
+func checkNodeTasks(ctx context.Context, c *Client, node string) error {
+	if !nodeRE.MatchString(node) {
+		return &BlockedError{"invalid node name"}
+	}
+	tasks, err := c.Tasks(ctx, node, 0, true, 100)
+	if err != nil {
+		return err
+	}
+	if len(tasks) >= 100 {
+		return &BlockedError{"node task list may be incomplete"}
+	}
+	for _, task := range tasks {
+		if activeTask(task) {
+			return &BlockedError{"active node task: " + task.Type}
 		}
 	}
 	return nil

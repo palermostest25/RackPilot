@@ -177,7 +177,7 @@ func TestNodeVetoes(t *testing.T) {
 		{"/cluster/resources", running}, {"/cluster/resources", "[]"},
 		{"/cluster/resources", `[{"node":"beta","type":"node","status":"online"},{"type":"storage","node":"beta","plugintype":"rbd"}]`},
 		{"/access/permissions", `{"/":{"Sys.Audit":1}}`},
-		{"/nodes/beta/tasks", "denied"}, {"/nodes/beta/tasks", `[{"status":"RUNNING","type":"vzdump"}]`},
+		{"/nodes/beta/tasks", "denied"}, {"/nodes/beta/tasks", `[{"type":"vncshell"},{"status":"RUNNING","type":"vzdump"}]`},
 		{"/nodes/beta/qemu", `[{"vmid":101,"status":"running"}]`},
 		{"/nodes/beta/lxc", "null"},
 		{"/cluster/ha/resources", `[{"sid":"vm:101","state":"started"}]`},
@@ -238,7 +238,14 @@ func TestSingleNodeInventoryAndConsole(t *testing.T) {
 	a.set("/cluster/resources", stopped)
 	a.set("/cluster/status", `[{"type":"cluster","nodes":1,"quorate":1},{"type":"node","name":"beta","online":1}]`)
 	a.set("/cluster/config/qdevice", "{}")
-	a.set("/nodes/beta/tasks", `[{"type":"vncproxy","status":"RUNNING"}]`)
+	a.set("/nodes/beta/tasks", `[{"type":"vncshell"},{"type":"vzdump"}]`)
+	if err := n.CheckNodeTasks(t.Context(), target); err == nil {
+		t.Fatal("backup permitted")
+	}
+	a.set("/nodes/beta/tasks", `[{"type":"vncproxy","status":"RUNNING"},{"type":"vncshell","status":"RUNNING"}]`)
+	if err := n.CheckNodeTasks(t.Context(), target); err != nil {
+		t.Fatal(err)
+	}
 	a.set("/cluster/config/nodes", `[{"node":"beta","quorum_votes":"1"},{"node":"peer"}]`)
 	if _, err := n.Shutdown(t.Context(), target); err == nil {
 		t.Fatal("incomplete membership")

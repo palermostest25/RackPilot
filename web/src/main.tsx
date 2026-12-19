@@ -4,7 +4,8 @@ import {Timer,Plus,Moon,LayoutDashboard,Server,Boxes,PlugZap,CalendarClock,Activ
 import {api,notify,admin,operator,type Props} from './shared'
 import {Form,Action} from './ui'
 import TestRun from "./TestRun"
-import Simple,{AddHost} from './Simple'
+import Simple from './Simple'
+import {AddHost} from './AddHost'
 import Overview from './Overview'
 import Systems from './Systems'
 import Schedules from './Schedules'
@@ -41,7 +42,7 @@ function Toast(){
  window.addEventListener('toast',show);return ()=>{window.removeEventListener('toast',show);clearTimeout(timer)}},[])
  return msg?<button className={'toast notice '+(msg.error?'bad':'good')} role="alert" onClick={()=>set(null)}>{msg.message}<X size={15}/></button>:null
 }
-function Page(p:Props & {page:string}){
+function Page(p:Props & {page:string;simple:boolean}){
  switch(p.page){
  case 'test-run':return <TestRun {...p}/>
  case 'simple':return <Simple {...p}/>
@@ -123,6 +124,6 @@ function App(){
  <div className={'content stack'+(simple||page==='test-run'||page==='add'?' compact':'')}><div className="between"><h1 id="title" tabIndex={-1}>{pages[page][0]}</h1>
  {operator(data)&&<Action question="Disarm automation and stop new actions? Commands already sent cannot be undone." run={async()=>{await api('emergency',{});refresh();notify('Emergency stop requested')}} className="small danger"><OctagonPause/>Emergency stop</Action>}</div>
  {error&&<div role="alert" className="notice bad">Refresh failed. Displaying previous data. {error}</div>}
- <Page key={page} page={page} data={data} refresh={refresh}/></div></main></>
+ <Page key={page} simple={simple} page={page} data={data} refresh={refresh}/></div></main></>
 }
 createRoot(document.getElementById('root')!).render(<><App/><Toast/></>)

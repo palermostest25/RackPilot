@@ -84,7 +84,7 @@ func New(parent context.Context, st *store.Store, v *secrets.Vault, opt Options)
 	a.ex = ex
 	ex.Armed = func() bool { return !a.stopped.Load() && cfg.Bool("automation.armed") }
 	ex.Cfg = func() engine.Config {
-		c := engine.Config{PollInterval: cfg.Duration("automation.verify_poll_sec", time.Second), EvidenceMaxAge: cfg.Duration("automation.evidence_max_age_sec", time.Second), ReadinessTimeout: cfg.Duration("automation.startup_readiness_sec", time.Second), SilentAfterAck: 30 * time.Second, StartFallbackAfter: 180 * time.Second, IndependentHosts: cfg.Bool("automation.independent_host_start"), GuestBootGrace: cfg.Duration("automation.guest_boot_grace_sec", time.Second), MaxParallel: cfg.Int("automation.max_parallel"), ContinueIndependent: cfg.Bool("automation.continue_independent")}
+		c := engine.Config{PollInterval: cfg.Duration("automation.verify_poll_sec", time.Second), EvidenceMaxAge: cfg.Duration("automation.evidence_max_age_sec", time.Second), ReadinessTimeout: cfg.Duration("automation.startup_readiness_sec", time.Second), SilentAfterAck: 30 * time.Second, StartFallbackAfter: 180 * time.Second, RecoverBlockedGuests: cfg.Bool("automation.recover_blocked_guests"), IndependentHosts: cfg.Bool("automation.independent_host_start"), GuestBootGrace: cfg.Duration("automation.guest_boot_grace_sec", time.Second), MaxParallel: cfg.Int("automation.max_parallel"), ContinueIndependent: cfg.Bool("automation.continue_independent")}
 		if a.demo {
 			c.PollInterval = 250 * time.Millisecond
 		}

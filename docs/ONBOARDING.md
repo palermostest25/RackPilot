@@ -112,7 +112,11 @@ Before arming outage policies or outlet cuts on real equipment, complete [COMMIS
 
 ### Let Proxmox handle guest startup
 
-In Settings → Automation, set **Let Proxmox start its own guests** to **0 seconds**. RackPilot still shuts guests down gracefully before their node. It omits guests from startup jobs, including schedules, tests and outage recovery. Enable **Start at boot** on each guest you want Proxmox to bring back. If a shutdown stops some guests but leaves their node running, those guests stay stopped until the next host boot or operator action.
+In Settings → Automation, set **Let Proxmox start its own guests** to **0 seconds**. RackPilot still shuts guests down gracefully before their node. It omits guests from startup jobs, including schedules, tests and outage recovery. Enable **Start at boot** on each guest you want Proxmox to bring back. An open Proxmox web shell does not block shutdown. Backups, migrations and other active tasks still do. RackPilot checks for these before a scheduled shutdown stops any guests, then checks again before the node stops.
+
+**Night routine** shows current guest counts. **Edit times** changes shutdown, wake and warning times without changing the selected machines. **Advanced** opens schedule exceptions, host settings and notifications. Expand them to see individual guests. Stale readings count as unconfirmed. During the scheduled warning window, **Skip tonight** cancels that shutdown and its wake. **Delay 2 hours** keeps the original wake time.
+
+**Recover guests when host shutdown is blocked** is an optional exception to host-only startup. It applies only when RackPilot stopped the guest and the node shutdown was blocked before dispatch. A failed test restores those guests immediately. A nightly schedule restores them at the scheduled wake time. An ambiguous node command never qualifies. With this option off, guests on a node that never reboots need operator recovery. An empty paired startup reports failure.
 
 Enable **Start hosts independently** to let each physical host begin booting without waiting for the others. Keep this off for hosts that require storage or networking to be ready before they boot. UPS recovery stagger and concurrency limits still apply. The shutdown order stays unchanged.
 

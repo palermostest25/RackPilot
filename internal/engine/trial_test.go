@@ -3,6 +3,8 @@ package engine
 
 import (
 	"context"
+	"github.com/palermostest25/RackPilot/internal/adapters"
+	"github.com/palermostest25/RackPilot/internal/adapters/proxmox"
 	"github.com/palermostest25/RackPilot/internal/adapters/sim"
 	"github.com/palermostest25/RackPilot/internal/model"
 	"github.com/palermostest25/RackPilot/internal/store"
@@ -11,14 +13,33 @@ import (
 	"time"
 )
 
+type refuseNode struct {
+	adapters.Adapter
+	err error
+}
+
+func (n refuseNode) Shutdown(context.Context, adapters.Target) (adapters.OpRef, error) {
+	return adapters.OpRef{}, n.err
+}
+
 func TestTrialRestore(t *testing.T) {
-	for _, mode := range []string{"success", "guest locked", "cancel", "nas already up", "host only"} {
+	for _, mode := range []string{"success", "guest locked", "cancel", "nas already up", "host only", "recover blocked", "no recovery", "node refused", "ambiguous"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := context.Background()
 			r := proxmoxRig(t)
-			if mode == "host only" {
+			refused := mode == "node refused" || mode == "ambiguous"
+			if refused {
+				a, _ := r.ex.Reg.Get(model.MProxmoxNode)
+				var err error = &proxmox.BlockedError{Reason: "active node task: backup"}
+				if mode == "ambiguous" {
+					err = adapters.ErrAmbiguous
+				}
+				r.ex.Reg.Register(refuseNode{a, err})
+			}
+			if refused || mode == "host only" || mode == "recover blocked" || mode == "no recovery" {
 				cfg := r.ex.Cfg()
 				cfg.GuestBootGrace = 0
+				cfg.RecoverBlockedGuests = mode != "no recovery"
 				cfg.IndependentHosts = true
 				r.ex.Cfg = func() Config { return cfg }
 			}
@@ -42,7 +63,7 @@ func TestTrialRestore(t *testing.T) {
 			pve.DependsOn = []string{"storage"}
 			r.add(pve, nil)
 			r.world.Mutate("vm2", func(d *sim.Device) {
-				if mode == "guest locked" {
+				if mode == "guest locked" || mode == "recover blocked" || mode == "no recovery" {
 					d.Locked = "backup"
 				} else {
 					d.State = model.StateOff
@@ -57,6 +78,12 @@ func TestTrialRestore(t *testing.T) {
 			if _, err := s.TestRun(ctx, sc.ID, "admin", false); err != nil {
 				t.Fatal(err)
 			}
+			node, _ := r.ex.Reg.Get(model.MProxmoxNode)
+			r.ex.Reg.Register(busyNode{node})
+			if _, err := s.TestRun(ctx, sc.ID, "admin", false); err == nil {
+				t.Fatal("preview ignored busy node")
+			}
+			r.ex.Reg.Register(node)
 			result, err := s.TestRun(ctx, sc.ID, "admin", true)
 			if err != nil {
 				t.Fatal(err)
@@ -87,7 +114,14 @@ func TestTrialRestore(t *testing.T) {
 			if err != nil || up == nil {
 				t.Fatal("missing restore", err, down.Summary)
 			}
-			if mode == "guest locked" {
+			if mode == "no recovery" || mode == "ambiguous" {
+				full := r.waitJob(up.ID, JobFailed)
+				if len(full.Steps) != 0 || calls(r.world, "proxmox_guest start") != 0 {
+					t.Fatal(full.Summary)
+				}
+				return
+			}
+			if mode == "node refused" || mode == "guest locked" || mode == "recover blocked" {
 				if down.State != JobFailed {
 					t.Fatal("should have stopped")
 				}
@@ -99,7 +133,7 @@ func TestTrialRestore(t *testing.T) {
 					time.Sleep(5 * time.Millisecond)
 				}
 				r.waitJob(up.ID, JobCompleted)
-				if !slices.Contains(r.world.CallLog(), "proxmox_guest start vm1") || slices.Contains(r.world.CallLog(), "proxmox_node shutdown pve1") {
+				if calls(r.world, "proxmox_guest start") != 1 || !slices.Contains(r.world.CallLog(), "proxmox_guest start vm1") || slices.Contains(r.world.CallLog(), "proxmox_node shutdown pve1") {
 					t.Fatal(r.world.CallLog())
 				}
 				return
@@ -132,5 +166,24 @@ func TestTrialRestore(t *testing.T) {
 				t.Fatal(log)
 			}
 		})
+	}
+}
+
+type busyNode struct{ adapters.Adapter }
+
+func (busyNode) CheckNodeTasks(context.Context, adapters.Target) error {
+	return &proxmox.BlockedError{Reason: "active node task: backup"}
+}
+func TestBusyNodeLeavesGuestsRunning(t *testing.T) {
+	r := proxmoxRig(t)
+	a, _ := r.ex.Reg.Get(model.MProxmoxNode)
+	r.ex.Reg.Register(busyNode{a})
+	job, err := r.ex.Create(t.Context(), JobSpec{Kind: "shutdown", Priority: PrioScheduled, Targets: []string{"pve1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.waitJob(job.ID, JobAborted)
+	if len(r.world.CallLog()) != 0 {
+		t.Fatal(r.world.CallLog())
 	}
 }

@@ -327,31 +327,25 @@ func (s *Scheduler) handleStartup(ctx context.Context, sc model.Schedule, o Occu
 	if err != nil {
 		return
 	}
-	var targets, outlets []string
-	for _, st := range full.Steps {
-		switch {
-		case st.Action == ActShutdown && (st.State == StepDone || st.State == StepDoneUnverified || st.State == StepSimulated):
-			targets = append(targets, st.SystemID)
-		case st.Action == ActOutletOff && (st.State == StepDone || st.State == StepSimulated):
-			outlets = append(outlets, st.SystemID)
-		}
-	}
 	inv, err := LoadInventory(ctx, s.St)
 	if err != nil {
 		return
 	}
-	restore := RestoreSet(inv, targets, full.Meta.Snapshot, "previous", nil)
-	if s.Suppressed != nil && s.Suppressed(restore) {
+	wake := pairedStartup(inv, full, s.Ex.Cfg())
+	if s.Suppressed != nil && s.Suppressed(wake.Targets) {
 		_ = SetOverride(ctx, s.St, OvSkip, o.Key, "startup suppressed by outage handling", "scheduler")
 		return
 	}
-	if len(restore) == 0 && len(outlets) == 0 {
+	if len(wake.Targets) == 0 && len(wake.Outlets) == 0 {
 		_ = SetOverride(ctx, s.St, OvSkip, o.Key, "nothing to restore", "scheduler")
 		return
 	}
-	_, err = s.Ex.Create(ctx, JobSpec{Kind: "startup", Targets: restore, Outlets: outlets, Reason: "schedule " + sc.Name + " wake", RequestedBy: "schedule:" + sc.ID,
-		Priority: PrioScheduled, DryRun: full.DryRun || !sc.Armed, OccurrenceKey: o.Key, Meta: JobMeta{ScheduleID: sc.ID, ScheduleHash: scheduleHash(sc), ParentJobID: down.ID, StaggerSec: 20, MaxParallel: 2, Snapshot: full.Meta.Snapshot},
-		PlanOpts: PlanOptions{Kind: "scheduled"}})
+	wake.Reason = "schedule " + sc.Name + " wake"
+	wake.RequestedBy = "schedule:" + sc.ID
+	wake.OccurrenceKey = o.Key
+	wake.DryRun = full.DryRun || !sc.Armed
+	wake.Meta.ScheduleHash = scheduleHash(sc)
+	_, err = s.Ex.Create(ctx, wake)
 	if err != nil && !errors.Is(err, ErrDuplicateOccurrence) {
 		s.Bus.Emit(ctx, events.Event{Severity: model.SevWarning, Category: "schedule.error", Target: sc.ID, Message: sc.Name + ": could not create startup job: " + err.Error()})
 	}

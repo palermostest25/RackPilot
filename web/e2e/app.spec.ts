@@ -185,7 +185,7 @@ test("shared pages keep the selected menu and align test results with the title"
    const response=await route.fetch()
    const data=await response.json()
    data.jobs=[
-     {id:"up",kind:"startup",state:"completed",meta:{test_run:true,parent_job_id:"down"}},
+     {id:"up",kind:"startup",state:"completed",steps:[{idx:0,name:"Web",action:"start",state:"done",attempts:1}],meta:{test_run:true,parent_job_id:"down"}},
      {id:"down",kind:"shutdown",state:"failed",meta:{test_run:true},steps:[{idx:0,name:"Archive",state:"blocked"},{idx:1,name:"Storage",state:"blocked",blocked_by:"waiting on Archive"}]}
    ]
    await route.fulfill({response,json:data})
@@ -238,4 +238,65 @@ test("a host booting shows its deadline without a duplicate start button", async
  await expect(page.getByRole("button",{name:"Start now"})).toHaveCount(0)
  await page.getByText("Connection details").click()
  await expect(page.getByText(/no route to host/)).toBeVisible()
+})
+
+test("an empty historical recovery is not presented as a successful restore", async ({page})=>{
+ await page.route("**/api/v1/state",async route=>{
+   const response=await route.fetch()
+   const data=await response.json()
+   data.jobs=[
+     {id:"up",kind:"startup",state:"completed",meta:{test_run:true,parent_job_id:"down"}},
+     {id:"down",kind:"shutdown",state:"failed",meta:{test_run:true},steps:[{idx:0,name:"Node",state:"blocked"}]}
+   ]
+   await route.fulfill({response,json:data})
+ })
+ await page.goto("/#test-run")
+ await expect(page.getByLabel("Test status")).toContainText("No recovery commands were issued")
+ await expect(page.getByLabel("Test status")).not.toContainText("Early recovery completed")
+})
+
+test("night routine shows current guest counts and the pending shutdown controls", async ({page})=>{
+ await page.route("**/api/v1/state",async route=>{
+   const response=await route.fetch()
+   const data=await response.json()
+   data.settings["automation.armed"]=true
+   data.settings["scheduler.max_delay_min"]=240
+   data.systems=[{id:"node",name:"Compute",start_timeout_sec:900},...["web","files","archive"].map((id,i)=>({id,name:id,parent_id:"node",vmid:i+1}))]
+   data.observations={web:{state:"on",at:new Date()},files:{state:"off",at:new Date()},archive:{state:"on",at:"2000-01-01T00:00:00Z"}}
+   data.schedules=[{id:"night",enabled:true,armed:true,name:"Night",days:[true],targets:{systems:["node"]},shutdown_at:"23:00",start_at:"06:00",start_enabled:true}]
+   data.jobs=[{id:"due",kind:"shutdown",state:"pending",not_before:new Date(Date.now()+240000),meta:{schedule_id:"night",delayed_min:0}},
+   {id:"previous",kind:"shutdown",state:"failed",meta:{schedule_id:"night",test_run:true},steps:[{state:"blocked",last_error:"active node task: vncshell"}]}]
+   await route.fulfill({response,json:data})
+ })
+ await page.goto("/#simple")
+ await expect(page.getByText(/An open Proxmox console/)).toBeVisible()
+ await page.getByText("1 running · 1 stopped · 1 unconfirmed").click()
+ await expect(page.getByText("2 · files")).toBeVisible()
+ await expect(page.getByRole("button",{name:"Skip tonight"})).toBeVisible()
+ await expect(page.getByRole("button",{name:"Delay 2 hours"})).toBeVisible()
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width)
+})
+
+test("changing routine times preserves host selection and stays in Simple",async({page})=>{
+ const rule={id:"night",enabled:true,armed:true,name:"Night",days:[true,true,true,true,true,true,true],targets:{systems:["node"]},shutdown_at:"23:00",start_at:"06:00",start_enabled:true,warning_min:5}
+ await page.route("**/api/v1/state",async route=>{
+  const response=await route.fetch()
+  const data=await response.json()
+  data.schedules=[saved?.value || rule]
+  data.jobs=[]
+  await route.fulfill({response,json:data})
+ })
+ let saved:any
+ await page.route("**/api/v1/save",async route=>{
+   saved=route.request().postDataJSON()
+   await route.fulfill({json:saved.value})
+ })
+ page.on("dialog",d=>d.accept("ARM"))
+ await page.goto("/#simple")
+ await page.getByRole("button",{name:"Edit times"}).click()
+ await page.getByLabel("Shut down at").fill("22:00")
+ await page.getByRole("button",{name:"Save times"}).click()
+ await expect(page.getByText("22:00",{exact:true})).toBeVisible()
+ expect(saved?.value).toEqual({...rule,shutdown_at:"22:00"})
+ await expect(page.getByRole("button",{name:"Simple",exact:true})).toHaveAttribute("aria-pressed","true")
 })

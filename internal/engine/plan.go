@@ -65,6 +65,7 @@ type PlanOptions struct {
 	FullCluster       bool
 	IndependentHosts  bool
 	ProxmoxOwnsGuests bool
+	recoverGuests     map[string]bool
 }
 
 func observedOff(o map[string]model.PowerState, id string) bool {
@@ -309,7 +310,7 @@ func BuildStartupPlan(inv *Inventory, ids []string, outletsToRestore []string, o
 		if !ok {
 			continue
 		}
-		if opt.ProxmoxOwnsGuests && s.Kind == model.KindGuest {
+		if opt.ProxmoxOwnsGuests && s.Kind == model.KindGuest && !opt.recoverGuests[id] {
 			if opt.Kind == "manual" {
 				p.Excluded = append(p.Excluded, Exclusion{SystemID: id, Name: s.Name, Reason: "Proxmox manages guest startup"})
 			}

@@ -1,0 +1,292 @@
+import { useState } from "react";
+import { Timer, Server } from "lucide-react";
+import { api, notify, operator, type Props } from "./shared";
+import { Action, Badge, when } from "./ui";
+import { failureReason } from "./routine";
+import { Form, save } from "./ui";
+
+function currentState(data: any, id: string) {
+  const obs = data.observations[id];
+  const age = Date.now() - Date.parse(obs?.at);
+  const limit = Math.max(
+    60,
+    2 * (data.settings["telemetry.inventory_poll_sec"] || 30),
+  );
+  return age >= -5000 && age <= limit * 1000 ? obs.state : "unknown";
+}
+
+function GuestStatus({ data, guests }: { data: any; guests: any[] }) {
+  const stopped = guests.filter((g) => currentState(data, g.id) === "off");
+  const running = guests.filter((g) =>
+    ["on", "ready"].includes(currentState(data, g.id)),
+  ).length;
+  const unknown = guests.length - running - stopped.length;
+  return (
+    <details>
+      <summary>
+        {running} running · {stopped.length} stopped
+        {unknown > 0 && " · " + unknown + " unconfirmed"}
+      </summary>
+      {guests.map((g) => (
+        <div className="between item" key={g.id}>
+          <span>
+            {g.vmid} · {g.name}
+          </span>
+          <Badge value={currentState(data, g.id)} />
+        </div>
+      ))}
+    </details>
+  );
+}
+
+export function DirectRoutine({ data, rule, refresh }: Props & { rule: any }) {
+  const [editing, edit] = useState(false);
+  const zone = rule.timezone || data.settings["general.timezone"];
+  const jobs = data.jobs.filter(
+    (j: any) => j.meta?.schedule_id === rule.id && !j.dry_run,
+  );
+  const pending = jobs.find(
+    (j: any) =>
+      !j.meta.test_run && j.kind === "shutdown" && j.state === "pending",
+  );
+  const last = jobs.find(
+    (j: any) => j.kind === "shutdown" && j.state !== "pending",
+  );
+  const busy = jobs.some((j: any) =>
+    ["pending", "running", "blocked"].includes(j.state),
+  );
+  const problem = last && ["failed", "blocked", "aborted"].includes(last.state);
+  function decision(action: string, label: string) {
+    return (
+      <Action
+        question={label + " for this shutdown?"}
+        run={async () => {
+          await api("job", {
+            id: pending.id,
+            action,
+            minutes: action === "delay" ? 120 : undefined,
+          });
+          refresh();
+          notify(
+            action === "delay"
+              ? "Shutdown delayed by two hours"
+              : "Shutdown skipped",
+          );
+        }}
+      >
+        {label}
+      </Action>
+    );
+  }
+  const hosts = data.systems.filter((s: any) =>
+    rule.targets.systems?.includes(s.id),
+  );
+  const live = data.settings["automation.armed"] && rule.armed && rule.enabled;
+  const upcoming = data.upcoming.find(
+    (o: any) => o.schedule_id === rule.id && !o.skipped,
+  );
+  const domains = data.domains.filter((d: any) =>
+    hosts.some((s: any) => s.domain_id === d.id),
+  );
+  return (
+    <>
+      <section className="card stack">
+        <div className="between">
+          <h2>{rule.name}</h2>
+          <span className={"badge " + (live ? "good" : "warn")}>
+            {live ? "Live" : "Practice only"}
+          </span>
+        </div>
+        {editing && !busy ? (
+          <RoutineTimes
+            key={rule.id}
+            rule={rule}
+            done={() => {
+              edit(false);
+              refresh();
+            }}
+          />
+        ) : (
+          <div className="grid">
+            <div>
+              Shut down<div className="stat">{rule.shutdown_at}</div>
+            </div>
+            <div>
+              Start again
+              <div className="stat">
+                {rule.start_enabled ? rule.start_at : "Disabled"}
+              </div>
+            </div>
+          </div>
+        )}
+        {pending ? (
+          <div className="notice warn stack">
+            <strong>Shutdown at {when(pending.not_before, zone)}</strong>
+            <span>Runs automatically unless you skip or delay.</span>
+            {operator(data) && (
+              <div className="row">
+                {decision("skip", "Skip tonight")}
+                {pending.meta.delayed_min + 120 <=
+                  data.settings["scheduler.max_delay_min"] &&
+                  decision("delay", "Delay 2 hours")}
+              </div>
+            )}
+          </div>
+        ) : (
+          <div>
+            <p>
+              {rule.days.every(Boolean) ? "Every day" : "Selected days"} ·{" "}
+              {zone}
+            </p>
+            {upcoming && (
+              <p>
+                Next {upcoming.kind} · {when(upcoming.at, zone)}
+              </p>
+            )}
+            {live && upcoming?.kind === "shutdown" && rule.warning_min > 0 && (
+              <small>
+                Skip or delay from {when(upcoming.warn_at, zone)}. No
+                confirmation needed to run.
+              </small>
+            )}
+          </div>
+        )}
+        {problem && (
+          <div className="notice warn">
+            <strong>
+              {last.meta.test_run ? "Last test" : "Last shutdown"} ·{" "}
+              {last.state} · {when(last.created_at, zone)}
+            </strong>
+            <p>{failureReason(last)}</p>
+            <a href="#activity">View details</a>
+          </div>
+        )}
+        <h3>Current status</h3>
+        {hosts.map((s: any) => {
+          const start = s.methods?.find((m: any) => m.roles.includes("start"));
+          const guests = data.systems.filter((g: any) => g.parent_id === s.id);
+          return (
+            <div className="item stack" key={s.id}>
+              <div className="between">
+                <div>
+                  <strong className="row">
+                    <Server size={16} />
+                    {s.name}
+                  </strong>
+                  <small>
+                    Start via{" "}
+                    {start?.type === "arduino_relay"
+                      ? "Arduino D" + start.params?.pin
+                      : start?.type === "ipmi"
+                        ? "iLO / IPMI"
+                        : start?.type || "unconfigured"}
+                    {" · "}
+                    {Math.ceil(s.start_timeout_sec / 60)} min to boot
+                  </small>
+                </div>
+                <Badge value={currentState(data, s.id)} />
+              </div>
+              {guests.length > 0 && <GuestStatus data={data} guests={guests} />}
+            </div>
+          );
+        })}
+        {data.settings["automation.independent_host_start"] && (
+          <small>
+            Hosts start independently.
+            {data.settings["automation.guest_boot_grace_sec"] === 0 &&
+              " Proxmox starts guests marked Start at boot."}
+          </small>
+        )}
+        {domains.map((d: any) => (
+          <div className="between" key={d.id}>
+            <span>{d.name} · outage protection</span>
+            <span className="badge">
+              {data.settings["automation.armed"] && d.outage_armed
+                ? "Armed"
+                : "Off"}
+            </span>
+          </div>
+        ))}
+        <div className="row">
+          <a className="button primary" href="#test-run">
+            <Timer size={16} />
+            10-minute test
+          </a>
+          {!busy && !editing && rule.start_enabled && (
+            <button onClick={() => edit(true)}>Edit times</button>
+          )}
+          <a href="#activity">Activity</a>
+        </div>
+        <details>
+          <summary>Advanced</summary>
+          <div className="row">
+            <a href="#schedules">Schedules and exceptions</a>
+            <a href="#systems">Host settings</a>
+            <a href="#notifications">Notifications</a>
+          </div>
+        </details>
+      </section>
+    </>
+  );
+}
+
+function RoutineTimes({ rule, done }: { rule: any; done: () => void }) {
+  const [down, setDown] = useState(rule.shutdown_at);
+  const [up, setUp] = useState(rule.start_at);
+  const [warning, setWarning] = useState<number | "">(rule.warning_min);
+  return (
+    <Form
+      submit={async () => {
+        if (down === up)
+          throw Error("Choose different shutdown and startup times.");
+        await save("schedule", {
+          ...rule,
+          shutdown_at: down,
+          start_at: up,
+          warning_min: warning,
+        });
+        done();
+      }}
+    >
+      <div className="grid">
+        <label>
+          Shut down at
+          <input
+            type="time"
+            required
+            value={down}
+            onChange={(e) => setDown(e.target.value)}
+          />
+        </label>
+        <label>
+          Start again at
+          <input
+            type="time"
+            required
+            value={up}
+            onChange={(e) => setUp(e.target.value)}
+          />
+        </label>
+        <label>
+          Warn me before shutdown (minutes)
+          <input
+            type="number"
+            min={0}
+            max={240}
+            required
+            value={warning}
+            onChange={(e) =>
+              setWarning(e.target.value === "" ? "" : e.target.valueAsNumber)
+            }
+          />
+        </label>
+      </div>
+      <div className="row">
+        <button className="primary">Save times</button>
+        <button type="button" onClick={done}>
+          Cancel
+        </button>
+      </div>
+    </Form>
+  );
+}

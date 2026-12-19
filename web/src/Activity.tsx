@@ -1,3 +1,4 @@
+import {emptyWake,jobResult} from './routine'
 import {useState} from 'react'
 import {ArrowRight} from 'lucide-react'
 import {api,notify,operator,type Props} from './shared'
@@ -37,11 +38,11 @@ function StepProgress({step:s,active,timezone}:{step:any,active:boolean,timezone
  {s.evidence?.source&&<details><summary>Evidence · {s.evidence.source} · {s.evidence.state}</summary><small>{s.evidence.detail}</small></details>}
  </>
 }
-function Job({data,refresh,j}:Props&{j:any}){
+function Job({data,refresh,j,simple}:Props&{j:any;simple?:boolean}){
  const [minutes,set]=useState(30)
  const active=['pending','running','blocked'].includes(j.state),can=operator(data)&&j.priority<100&&active
  function command(action:string,label:string,idx?:number){return <Action className="small" disabled={action==='delay'&&!(minutes>0)} question={action==='recheck'?undefined:label+'? '+(action==='start_now'?'This starts it immediately, ignoring order and anything else still starting. A power-button relay is only pressed while the system is not answering.':action==='skip'?'This skips the scheduled occurrence. Review the paired startup.':action==='retry'?'This may issue another power command. Check actual state first.':'Already issued commands cannot be undone.')} run={async()=>{await api('job',{id:j.id,action,idx,minutes:action==='delay'?minutes:undefined});refresh();notify('Request accepted')}}>{label}</Action>}
- return <details className="card" open={active}><summary><span className="row"><Badge value={j.state}/>{j.kind}{j.dry_run?' · dry run':''} <small>{when(j.created_at)} · {j.reason}</small></span></summary>
+ return <details className="card" open={active}><summary><span className="row"><Badge value={emptyWake(j)?"failed":j.state}/>{j.kind}{j.dry_run?' · dry run':''} <small>{when(j.created_at,data.settings['general.timezone'])} · {j.reason}</small></span>{simple && <small>{jobResult(j)}</small>}</summary>
  <div className="stack"><small>{j.id} · {j.requested_by} · policy {j.policy_version}</small>{j.summary}
  {j.state==='pending'&&<p>Scheduled for {when(j.not_before)} · {Math.max(0,Math.ceil((Date.parse(j.not_before)-Date.now())/60000))} min remaining</p>}
  {can&&<div className="row">{j.state==='pending'?command('cancel','Cancel pending job'):command('abort','Abort remaining steps')}
@@ -51,8 +52,8 @@ function Job({data,refresh,j}:Props&{j:any}){
  {['manual','unknown','blocked','failed','done_unverified'].includes(s.state)&&<div className="row"><small>Check independent power evidence and resolve dependency failures. For guests, review <a href="#proxmox">Proxmox</a>.</small>{can&&<>{command('recheck','Recheck state',s.idx)}{command('retry','Retry step',s.idx)}</>}</div>}</div>)}</div>
  {j.plan&&<details><summary>Original plan</summary><Plan plan={j.plan}/></details>}</div></details>
 }
-export default function ActivityPage(p:Props){
- const [q,set]=useState(''),[tab,choose]=useState('All')
+export default function ActivityPage(p:Props & {simple?:boolean}){
+ const [q,set]=useState(''),[tab,choose]=useState(p.simple?'Jobs':'All')
  const filter=(v:any)=>JSON.stringify(v).toLowerCase().includes(q.toLowerCase())
  const jobs=p.data.jobs.filter(filter),events=p.data.events.filter(filter)
  return <div className="stack"><div className="row"><input type="search" aria-label="Filter activity" placeholder="Filter by system, event, state or actor" value={q} onChange={e=>set(e.target.value)}/><select aria-label="Activity type" value={tab} onChange={e=>choose(e.target.value)}><option>All</option><option>Jobs</option><option>Events</option></select><button onClick={()=>download('activity.json',{jobs:tab==='Events'?[]:jobs,events:tab==='Jobs'?[]:events})}>Export visible</button></div>
