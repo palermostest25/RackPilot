@@ -153,5 +153,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DIGEST: ${{ steps.image.outputs.digest }}
         run: |
-          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
-            --notes "Container: $IMAGE@$DIGEST" dist/*
+          # A release made by hand in the GitHub UI gets the files attached.
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" --clobber dist/*
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+              --notes "Container: $IMAGE@$DIGEST" dist/*
+          fi
