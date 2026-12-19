@@ -56,6 +56,9 @@ fun Instant.clock(zone: ZoneId): String = DateTimeFormatter.ofPattern("HH:mm").w
 fun Instant.day(zone: ZoneId, now: Instant = Instant.now()): String {
     val d = atZone(zone).toLocalDate()
     val today = now.atZone(zone).toLocalDate()
+    // Within the coming night (evening to early morning) reads as tonight.
+    val hour = atZone(zone).hour
+    if (isAfter(now) && Duration.between(now, this).toHours() < 12 && (hour >= 17 || hour < 6)) return "Tonight"
     return when (d) {
         today -> if (isAfter(now) && atZone(zone).hour >= 17) "Tonight" else "Today"
         today.plusDays(1) -> "Tomorrow"

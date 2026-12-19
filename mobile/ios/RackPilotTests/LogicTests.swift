@@ -42,5 +42,7 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual(nextAt(hour: 1, minute: 0, zone: perth, now: now), parseTime("2026-12-19T17:00:00Z"))
         XCTAssertEqual(human(112 * 60), "1 h 52 min")
         XCTAssertEqual(human(20), "under a minute")
+        XCTAssertEqual(parseTime("2026-12-19T16:06:00Z")!.day(perth, now: now), "Tonight")
+        XCTAssertEqual(parseTime("2026-12-19T02:00:00Z")!.day(perth, now: now), "Today")
     }
 }

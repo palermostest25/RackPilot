@@ -174,6 +174,9 @@ extension Date {
         cal.timeZone = zone
         let d = cal.startOfDay(for: self), today = cal.startOfDay(for: now)
         let diff = cal.dateComponents([.day], from: today, to: d).day ?? 0
+        // Within the coming night (evening to early morning) reads as tonight.
+        let hour = cal.component(.hour, from: self)
+        if self > now, timeIntervalSince(now) < 12 * 3600, hour >= 17 || hour < 6 { return "Tonight" }
         switch diff {
         case 0: return self > now && cal.component(.hour, from: self) >= 17 ? "Tonight" : "Today"
         case 1: return "Tomorrow"

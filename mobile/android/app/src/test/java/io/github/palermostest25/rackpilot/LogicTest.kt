@@ -57,6 +57,8 @@ class LogicTest {
         assertEquals("1 h 52 min", Duration.ofMinutes(112).human())
         assertEquals("under a minute", Duration.ofSeconds(20).human())
         assertNull(instant("0001-01-01T00:00:00Z"))
+        assertEquals("Tonight", Instant.parse("2026-12-19T16:06:00Z").day(perth, now)) // 00:06 after midnight
+        assertEquals("Today", Instant.parse("2026-12-19T02:00:00Z").day(perth, now))
     }
 
     @Test
