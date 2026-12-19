@@ -39,6 +39,7 @@ type Config struct {
 	EvidenceMaxAge      time.Duration
 	SilentAfterAck      time.Duration // agent-only systems: silence after ack
 	StartFallbackAfter  time.Duration
+	IndependentHosts    bool
 	GuestBootGrace      time.Duration // startup: let the hypervisor start its own guests first; 0 = never start guests
 	ReadinessTimeout    time.Duration
 	MaxParallel         int
@@ -101,6 +102,13 @@ type JobSpec struct {
 // ErrConflict is returned when an opposing job is active.
 var ErrConflict = errors.New("conflicting job active")
 
+// StartupOptions applies the same policy to previews and live jobs.
+func (c Config) StartupOptions(opt PlanOptions) PlanOptions {
+	opt.IndependentHosts = c.IndependentHosts
+	opt.ProxmoxOwnsGuests = c.GuestBootGrace <= 0
+	return opt
+}
+
 // Create admits the entire expanded plan or refuses it on conflict.
 func (e *Executor) Create(ctx context.Context, spec JobSpec) (*Job, error) {
 	e.control.Lock()
@@ -118,7 +126,11 @@ func (e *Executor) Create(ctx context.Context, spec JobSpec) (*Job, error) {
 	}
 	var plan *Plan
 	if spec.Kind == "startup" {
-		plan, err = BuildStartupPlan(inv, targets, spec.Outlets, spec.PlanOpts)
+		opts := e.Cfg().StartupOptions(spec.PlanOpts)
+		if opts.IndependentHosts && spec.Priority == PrioScheduled && len(spec.Outlets) == 0 {
+			spec.Meta.StaggerSec = 0
+		}
+		plan, err = BuildStartupPlan(inv, targets, spec.Outlets, opts)
 	} else {
 		spec.PlanOpts.OutletCut = spec.Meta.OutletCut
 		plan, err = BuildShutdownPlan(inv, targets, spec.PlanOpts)
@@ -590,7 +602,7 @@ func (e *Executor) issue(ctx context.Context, j *Job, inv *Inventory, s *Step, c
 		now := e.Now().UTC()
 		wait := cfg.GuestBootGrace
 		if wait <= 0 {
-			wait, s.Waited = time.Duration(s.TimeoutSec)*time.Second, true // watch only, never start it
+			wait, s.Waited = time.Duration(s.TimeoutSec)*time.Second, true
 		}
 		s.State, s.Op = StepIssued, adapters.OpRef{Noop: true, NoRetry: true, Detail: guestWaitDetail}
 		s.IssuedAt, s.Deadline = now, now.Add(wait)
@@ -672,10 +684,10 @@ func (e *Executor) issue(ctx context.Context, j *Job, inv *Inventory, s *Step, c
 		case err == nil:
 			s.State, s.Op, s.IssuedAt, s.LastError = StepIssued, op, e.Now().UTC(), ""
 			timeout := time.Duration(s.TimeoutSec) * time.Second
-			if s.Action == ActStart && cfg.StartFallbackAfter > 0 && s.MethodIdx+1 < len(methods) && cfg.StartFallbackAfter < timeout {
-				timeout = cfg.StartFallbackAfter
+			if s.Action == ActShutdown {
+				timeout += 30 * time.Second
 			}
-			s.Deadline = e.Now().Add(timeout + 30*time.Second).UTC()
+			s.Deadline = s.IssuedAt.Add(timeout)
 			_ = SaveStep(ctx, e.St, *s)
 			msg := fmt.Sprintf("%s requested for %s via %s: %s", s.Action, sys.Name, m.Type, op.Detail)
 			e.emitStep(ctx, j, s, model.SevInfo, "step.issued", msg)
@@ -831,7 +843,12 @@ func (e *Executor) verify(ctx context.Context, j *Job, inv *Inventory, s *Step, 
 		}
 		return
 	}
-	if now.Before(s.Deadline) {
+	// A fallback becomes eligible early only with positive off evidence.
+	// Booting, unreachable or powered-on hosts get the entire readiness window.
+	methods := e.methods(sys, ActStart)
+	canFallback := s.Action == ActStart && freshOff(obs, cfg) && !s.Op.NoRetry && s.MethodIdx+1 < len(methods)
+	earlyFallback := canFallback && cfg.StartFallbackAfter > 0 && now.Sub(s.IssuedAt) >= cfg.StartFallbackAfter
+	if now.Before(s.Deadline) && !earlyFallback {
 		_ = SaveStep(ctx, e.St, *s)
 		return
 	}
@@ -848,8 +865,7 @@ func (e *Executor) verify(ctx context.Context, j *Job, inv *Inventory, s *Step, 
 	}
 	// Startup deadline: fall back to the next start method only when the
 	// system is confirmed still off (never power-cycle).
-	methods := e.methods(sys, ActStart)
-	if freshOff(obs, cfg) && !s.Op.NoRetry && s.MethodIdx+1 < len(methods) {
+	if canFallback {
 		s.MethodIdx++
 		s.State, s.LastError = StepPending, fmt.Sprintf("%s did not power it on; falling back to %s", s.Method, methods[s.MethodIdx].Type)
 		s.Deadline = time.Time{}

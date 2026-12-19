@@ -101,7 +101,7 @@ func (a *App) action(r *http.Request, p string, u user) (any, error) {
 		if x.Action == "shutdown" {
 			return engine.BuildShutdownPlan(inv, x.Systems, opts)
 		}
-		return engine.BuildStartupPlan(inv, x.Systems, nil, opts)
+		return engine.BuildStartupPlan(inv, x.Systems, nil, a.ex.Cfg().StartupOptions(opts))
 	}
 	if !x.DryRun {
 		if x.Confirm != strings.ToUpper(x.Action) || !a.ex.Armed() {

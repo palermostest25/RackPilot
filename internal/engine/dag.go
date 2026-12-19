@@ -7,6 +7,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"github.com/palermostest25/RackPilot/internal/model"
 )
 
 // Graph holds "must stop before" edges: Before[a] contains b when a must
@@ -20,6 +22,10 @@ type Graph struct {
 
 // BuildGraph derives edges from parent relations and DependsOn.
 func BuildGraph(inv *Inventory) *Graph {
+	return buildGraph(inv, false)
+}
+
+func buildGraph(inv *Inventory, independentHosts bool) *Graph {
 	g := &Graph{Before: map[string][]string{}, After: map[string][]string{}}
 	g.Nodes = inv.SortedIDs()
 	add := func(a, b string) { // a stops before b
@@ -41,6 +47,9 @@ func BuildGraph(inv *Inventory) *Graph {
 		s := inv.Systems[id]
 		if s.ParentID != "" {
 			add(id, s.ParentID)
+		}
+		if independentHosts && s.Kind != model.KindGuest {
+			continue
 		}
 		for _, d := range s.DependsOn {
 			add(id, d)

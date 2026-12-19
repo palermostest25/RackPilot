@@ -91,3 +91,80 @@ func TestGuestsGetTimeToStartThemselves(t *testing.T) {
 		t.Fatal("start sent for a guest that came up by itself")
 	}
 }
+
+func TestIndependentHostBoot(t *testing.T) {
+	for _, kind := range []string{"scheduled", "outage"} {
+		t.Run(kind, func(t *testing.T) {
+			ctx := context.Background()
+			r := startupRig(t)
+			cfg := r.ex.Cfg()
+			cfg.GuestBootGrace = 0
+			cfg.IndependentHosts = true
+			r.ex.Cfg = func() Config { return cfg }
+			inv, _ := LoadInventory(ctx, r.st)
+			down, err := BuildShutdownPlan(inv, []string{"storage"}, PlanOptions{})
+			if err != nil || len(down.Steps) != 4 || len(down.Steps[3].Depends) != 1 {
+				t.Fatalf("shutdown order changed: %+v %v", down, err)
+			}
+			priority := PrioScheduled
+			if kind == "outage" {
+				priority = PrioOutage
+			}
+			j, err := r.ex.Create(ctx, JobSpec{Kind: "startup", Priority: priority, Targets: []string{"storage", "pve1", "vm1", "vm2"}, Meta: JobMeta{StaggerSec: 20}, PlanOpts: PlanOptions{Kind: kind}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(j.Steps) != 2 || len(j.Steps[0].Depends)+len(j.Steps[1].Depends) != 0 || j.Steps[0].Stage != j.Steps[1].Stage {
+				t.Fatalf("expected two independent hosts: %+v", j.Steps)
+			}
+			if kind == "scheduled" && j.Meta.StaggerSec != 0 || kind == "outage" && j.Meta.StaggerSec != 20 {
+				t.Fatal("incorrect stagger")
+			}
+			// An unpaired relay is refused. The other host must still start.
+			j = r.waitJob(j.ID, JobBlocked)
+			if calls(r.world, "ipmi start") != 1 || calls(r.world, "proxmox_guest start") != 0 || calls(r.world, "arduino_relay start") != 0 {
+				t.Fatal(r.world.CallLog())
+			}
+		})
+	}
+}
+
+func TestBootWindowSurvivesFallbackTimer(t *testing.T) {
+	ctx := context.Background()
+	r := newRig(t)
+	r.armed = true
+	off := skew(r)
+	r.world.Now = r.ex.Now
+	r.add(model.System{ID: "node", Name: "node", Kind: model.KindServer, StartTimeoutSec: 900, Methods: []model.Method{m(model.MIPMI, "observe", "start"), m(model.MWoL, "start")}}, &sim.Device{State: model.StateOff, StartDelay: 8 * time.Minute})
+	j, err := r.ex.Create(ctx, JobSpec{Kind: "startup", Targets: []string{"node"}, Priority: PrioManual})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 200; i++ {
+		j, err = LoadJob(ctx, r.st, j.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if j.Steps[0].State == StepIssued {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	st := j.Steps[0]
+	if st.Deadline.Sub(st.IssuedAt) != 15*time.Minute {
+		t.Fatal("readiness was shortened", st)
+	}
+	off.Store(int64(5 * time.Minute))
+	r.ex.Poke(j.ID)
+	time.Sleep(80 * time.Millisecond)
+	j, err = LoadJob(ctx, r.st, j.ID)
+	if err != nil || j.Steps[0].State != StepIssued {
+		t.Fatal("slow boot reported as a failure", err)
+	}
+	off.Store(int64(9 * time.Minute))
+	r.ex.Poke(j.ID)
+	r.waitJob(j.ID, JobCompleted)
+	if calls(r.world, "ipmi start") != 1 || calls(r.world, "wol start") != 0 {
+		t.Fatal(r.world.CallLog())
+	}
+}

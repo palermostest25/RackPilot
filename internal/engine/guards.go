@@ -138,6 +138,9 @@ func (e *Executor) claim(ctx context.Context, j *Job, s *Step) bool {
 			return false
 		}
 	}
+	if inv != nil && s.Action == ActStart && inv.Systems[s.SystemID].Kind == model.KindGuest && e.Cfg().GuestBootGrace <= 0 {
+		policyErr = errors.New("Proxmox manages guest startup")
+	}
 	if !e.Armed() {
 		policyErr = errors.New("controller disarmed")
 	}

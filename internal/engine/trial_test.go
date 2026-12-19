@@ -12,10 +12,16 @@ import (
 )
 
 func TestTrialRestore(t *testing.T) {
-	for _, mode := range []string{"success", "guest locked", "cancel", "nas already up"} {
+	for _, mode := range []string{"success", "guest locked", "cancel", "nas already up", "host only"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := context.Background()
 			r := proxmoxRig(t)
+			if mode == "host only" {
+				cfg := r.ex.Cfg()
+				cfg.GuestBootGrace = 0
+				cfg.IndependentHosts = true
+				r.ex.Cfg = func() Config { return cfg }
+			}
 			off := skew(r)
 			now := time.Now().UTC()
 			// The test clock always has a six-hour window before the next nightly shutdown.
@@ -115,8 +121,14 @@ func TestTrialRestore(t *testing.T) {
 				time.Sleep(20 * time.Millisecond)
 			}
 			r.waitJob(up.ID, JobCompleted)
+			if mode == "host only" {
+				full, err := LoadJob(ctx, r.st, up.ID)
+				if err != nil || len(full.Steps) != 2 || calls(r.world, "proxmox_guest start") != 0 {
+					t.Fatal(err, r.world.CallLog())
+				}
+			}
 			log := r.world.CallLog()
-			if slices.Contains(log, "arduino_relay start storage") != (mode == "success") || !slices.Contains(log, "ipmi start pve1") || slices.Contains(log, "proxmox_guest start vm2") || len(r.outlets.calls) > 0 {
+			if slices.Contains(log, "arduino_relay start storage") != (mode == "success" || mode == "host only") || !slices.Contains(log, "ipmi start pve1") || slices.Contains(log, "proxmox_guest start vm2") || len(r.outlets.calls) > 0 {
 				t.Fatal(log)
 			}
 		})

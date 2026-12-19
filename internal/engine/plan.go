@@ -62,7 +62,9 @@ type PlanOptions struct {
 	// below this value (outage load shedding).
 	ShedBelowPriority int
 	// FullCluster marks proxmox nodes as part of a planned full-cluster shutdown.
-	FullCluster bool
+	FullCluster       bool
+	IndependentHosts  bool
+	ProxmoxOwnsGuests bool
 }
 
 func observedOff(o map[string]model.PowerState, id string) bool {
@@ -300,11 +302,17 @@ func RestoreSet(inv *Inventory, candidates []string, snapshot map[string]model.P
 // owner-defined start stages.
 func BuildStartupPlan(inv *Inventory, ids []string, outletsToRestore []string, opt PlanOptions) (*Plan, error) {
 	p := &Plan{Kind: "startup", Excluded: []Exclusion{}, Warnings: []string{}, Snapshot: map[string]model.PowerState{}}
-	g := BuildGraph(inv)
+	g := buildGraph(inv, opt.IndependentHosts)
 	var keep []string
 	for _, id := range ids {
 		s, ok := inv.Systems[id]
 		if !ok {
+			continue
+		}
+		if opt.ProxmoxOwnsGuests && s.Kind == model.KindGuest {
+			if opt.Kind == "manual" {
+				p.Excluded = append(p.Excluded, Exclusion{SystemID: id, Name: s.Name, Reason: "Proxmox manages guest startup"})
+			}
 			continue
 		}
 		if st, ok := opt.Observed[id]; ok {

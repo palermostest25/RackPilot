@@ -221,3 +221,21 @@ test("shared pages keep the selected menu and align test results with the title"
  }
  expect(errors).toEqual([])
 })
+
+test("a host booting shows its deadline without a duplicate start button", async ({page})=>{
+ await page.route("**/api/v1/state",async route=>{
+   const response=await route.fetch()
+   const data=await response.json()
+   data.settings["automation.guest_boot_grace_sec"]=0
+   data.jobs=[{id:"up",kind:"startup",priority:50,state:"running",meta:{test_run:true},steps:[
+     {idx:0,name:"Archive",action:"start",state:"issued",method:"arduino_relay",attempts:1,deadline:"2026-01-01T02:15:00Z",evidence:{source:"probe",detail:"no route to host"}}
+   ]}]
+   await route.fulfill({response,json:data})
+ })
+ await page.goto("/#activity")
+ await expect(page.getByText(/Checking until/)).toBeVisible()
+ await expect(page.getByText(/no route to host/)).not.toBeVisible()
+ await expect(page.getByRole("button",{name:"Start now"})).toHaveCount(0)
+ await page.getByText("Connection details").click()
+ await expect(page.getByText(/no route to host/)).toBeVisible()
+})

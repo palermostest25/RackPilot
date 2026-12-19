@@ -55,7 +55,8 @@ func (s *Scheduler) TestRun(ctx context.Context, id, actor string, start bool) (
 	var running []string
 	for _, step := range plan.Steps {
 		sys := inv.Systems[step.SystemID]
-		if step.Blocked != "" || sys.RestorePolicy == "never" || len(sys.MethodsFor(model.RoleStart)) == 0 {
+		delegated := sys.Kind == model.KindGuest && s.Ex.Cfg().GuestBootGrace <= 0
+		if step.Blocked != "" || !delegated && (sys.RestorePolicy == "never" || len(sys.MethodsFor(model.RoleStart)) == 0) {
 			return nil, fmt.Errorf("%s needs an automatic startup method and an unblocked plan", sys.Name)
 		}
 		j.Steps = append(j.Steps, Step{SystemID: sys.ID, Action: ActShutdown})
@@ -107,7 +108,17 @@ func (s *Scheduler) TestRun(ctx context.Context, id, actor string, start bool) (
 		return nil, err
 	}
 	if !start {
-		return map[string]any{"plan": plan, "running": running, "minutes": 10}, nil
+		var restore []string
+		for _, step := range plan.Steps {
+			if plan.Snapshot[step.SystemID] != model.StateOff {
+				restore = append(restore, step.SystemID)
+			}
+		}
+		up, err := BuildStartupPlan(inv, restore, nil, s.Ex.Cfg().StartupOptions(PlanOptions{Kind: "scheduled"}))
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"plan": plan, "startup": up, "running": running, "minutes": 10}, nil
 	}
 	job, err := s.Ex.Create(ctx, JobSpec{Kind: "shutdown", Targets: targets, RequestedBy: actor, Priority: PrioScheduled, Reason: "10-minute test · " + sc.Name, Meta: meta, OccurrenceKey: store.NewID("test-down:"), NotBefore: now.Add(time.Minute), PlanOpts: PlanOptions{Kind: "scheduled", Observed: plan.Snapshot}})
 	if err != nil {

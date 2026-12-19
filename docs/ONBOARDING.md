@@ -109,3 +109,11 @@ The **Startup dependencies** card shows the order. Validation warnings appear fo
 **Emergency stop** (top right) disarms automation immediately and stops new actions. It cannot undo commands that were already sent.
 
 Before arming outage policies or outlet cuts on real equipment, complete [COMMISSIONING.md](COMMISSIONING.md).
+
+### Let Proxmox handle guest startup
+
+In Settings → Automation, set **Let Proxmox start its own guests** to **0 seconds**. RackPilot still shuts guests down gracefully before their node. It omits guests from startup jobs, including schedules, tests and outage recovery. Enable **Start at boot** on each guest you want Proxmox to bring back. If a shutdown stops some guests but leaves their node running, those guests stay stopped until the next host boot or operator action.
+
+Enable **Start hosts independently** to let each physical host begin booting without waiting for the others. Keep this off for hosts that require storage or networking to be ready before they boot. UPS recovery stagger and concurrency limits still apply. The shutdown order stays unchanged.
+
+Use **Test run → Check before test** to see both plans without sending a power command. A host can take several minutes to answer after its power button is pressed. Activity shows its readiness deadline. A backup start method only becomes eligible early with fresh, trusted evidence that the machine is still off.

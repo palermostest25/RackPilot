@@ -48,6 +48,9 @@ export function DirectRoutine({ data, rule }: { data: any; rule: any }) {
               )}
         </p>
         <small>Graceful shutdown only. No plug switching.</small>
+        {data.settings["automation.independent_host_start"] && (
+          <p>Hosts start independently. Each has its own boot timer.</p>
+        )}
         {hosts.map((s: any) => {
           const start = s.methods?.find((m: any) => m.roles.includes("start"));
           const n = data.systems.filter(
@@ -59,7 +62,7 @@ export function DirectRoutine({ data, rule }: { data: any; rule: any }) {
                 <strong className="row">
                   <Server size={16} />
                   {s.name}
-                  {n > 0 ? " + " + n + " guests" : ""}
+                  {n > 0 && data.settings["automation.guest_boot_grace_sec"] !== 0 ? " + " + n + " guests" : ""}
                 </strong>
                 <small>
                   Start via{" "}
@@ -68,7 +71,10 @@ export function DirectRoutine({ data, rule }: { data: any; rule: any }) {
                     : start?.type === "ipmi"
                       ? "iLO / IPMI"
                       : start?.type || "unconfigured"}
+                  {" · "}{Math.ceil(s.start_timeout_sec / 60)} min to boot
                 </small>
+                {n > 0 && data.settings["automation.guest_boot_grace_sec"] === 0 &&
+                  <p className="muted">Proxmox starts guests marked Start at boot.</p>}
               </div>
               <Badge value={data.observations[s.id]?.state} />
             </div>
@@ -189,10 +195,12 @@ export default function TestRun({ data, refresh }: Props) {
               Stop running guests and hosts gracefully. Leave the outlets alone.
             </li>
             <li>
-              Wait ten minutes after shutdown finishes, then start the systems
-              the test stopped. Boot time is additional.
+              Wait ten minutes after shutdown finishes, then start the {data.settings["automation.guest_boot_grace_sec"] === 0 ? "hosts" : "systems"} the test stopped. Boot time is additional.
             </li>
           </ol>
+          {data.settings["automation.guest_boot_grace_sec"] === 0 && (
+            <p>Proxmox handles guest startup. If the host stays on after a failed shutdown, stopped guests stay off.</p>
+          )}
           <small>
             If shutdown fails, RackPilot tries to restore successfully stopped
             systems early. Disarming or changing the schedule or devices can
@@ -237,6 +245,12 @@ export default function TestRun({ data, refresh }: Props) {
                     <summary>Review shutdown order</summary>
                     <Plan plan={review.plan} />
                   </details>
+                  {review.startup && (
+                    <details open>
+                      <summary>Startup · {review.startup.steps.length} systems</summary>
+                      <Plan plan={review.startup} />
+                    </details>
+                  )}
                   <label>
                     Type TEST to confirm a real shutdown
                     <input

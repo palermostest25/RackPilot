@@ -24,6 +24,19 @@ export function Manual({data,refresh,systems}:Props&{systems:string[]}){
  </div>
 }
 export function Events({items}:{items:any[]}){return <div>{items.map((e:any)=><div className="item" key={e.seq}><div className="between"><div className="row"><Badge value={e.severity}/><strong>{e.category}</strong></div><small>{when(e.ts)}</small></div><div>{e.message}</div>{e.detail&&<details><summary><small>{[e.actor,e.target].filter(Boolean).join(' · ')||'Details'}</small></summary><pre>{JSON.stringify(e.detail,null,2)}</pre></details>}</div>)}{!items.length&&<small>No events to display.</small>}</div>}
+function StepProgress({step:s,active,timezone}:{step:any,active:boolean,timezone:string}){
+ const booting=active && s.action==='start' && s.state==='issued'
+ if(booting)return <div className="stack">
+   <div className="row"><Badge value="starting"/><strong>{s.name}</strong>{s.method?.replaceAll('_',' ')}</div>
+   <span>Waiting for the host to come online. Checking until {when(s.deadline,timezone)}.</span>
+   <details><summary>Connection details</summary><small>{s.op?.detail} {s.last_error||s.evidence?.detail}</small></details>
+ </div>
+ return <>
+ <div className="row"><Badge value={s.state}/><strong>{s.name}</strong>{s.action}{s.method?' · '+s.method.replaceAll('_',' '):''}<small>{s.attempts>0 && 'Attempts '+s.attempts+'/'+s.max_attempts+' · '}{when(s.updated_at,timezone)}</small></div>
+ {(s.last_error||s.blocked_by)&&<p className={s.state==='pending'?'muted':'bad'}>{s.last_error||s.blocked_by}</p>}
+ {s.evidence?.source&&<details><summary>Evidence · {s.evidence.source} · {s.evidence.state}</summary><small>{s.evidence.detail}</small></details>}
+ </>
+}
 function Job({data,refresh,j}:Props&{j:any}){
  const [minutes,set]=useState(30)
  const active=['pending','running','blocked'].includes(j.state),can=operator(data)&&j.priority<100&&active
@@ -33,10 +46,8 @@ function Job({data,refresh,j}:Props&{j:any}){
  {j.state==='pending'&&<p>Scheduled for {when(j.not_before)} · {Math.max(0,Math.ceil((Date.parse(j.not_before)-Date.now())/60000))} min remaining</p>}
  {can&&<div className="row">{j.state==='pending'?command('cancel','Cancel pending job'):command('abort','Abort remaining steps')}
  {j.state==='pending'&&!j.meta?.test_run&&j.meta?.schedule_id&&j.kind==='shutdown'&&<>{command('skip','Skip tonight')}<label>Delay (min)<input type="number" min="1" list="delays" value={minutes||''} onChange={e=>set(e.target.valueAsNumber)}/><datalist id="delays">{[15,30,60,120].map(n=><option key={n}>{n}</option>)}</datalist></label>{command('delay','Delay shutdown')}<small>Review the scheduled startup separately.</small></>}</div>}
- <div>{j.steps?.map((s:any)=><div key={s.idx} className="item"><div className="row"><Badge value={s.state}/><strong>{s.name}</strong>{s.action} · {s.method||'no method'}<small>Attempts {s.attempts}/{s.max_attempts} · {when(s.updated_at)}</small></div>
- {(s.last_error||s.blocked_by)&&<p className="bad">{s.last_error||s.blocked_by}</p>}
- {s.evidence?.source&&<p>Evidence · {s.evidence.source} · {s.evidence.state} · {s.evidence.detail}</p>}
- {can&&j.kind==='startup'&&s.action==='start'&&['pending','issued','manual','unknown','blocked','failed'].includes(s.state)&&<div className="row">{command('start_now','Start now',s.idx)}</div>}
+ <div>{j.steps?.map((s:any)=><div key={s.idx} className="item"><StepProgress step={s} active={active} timezone={data.settings['general.timezone']}/>
+ {can&&j.kind==='startup'&&j.state!=='pending'&&s.action==='start'&&!s.attempts&&['manual','blocked','failed'].includes(s.state)&&<div className="row">{command('start_now','Start now',s.idx)}</div>}
  {['manual','unknown','blocked','failed','done_unverified'].includes(s.state)&&<div className="row"><small>Check independent power evidence and resolve dependency failures. For guests, review <a href="#proxmox">Proxmox</a>.</small>{can&&<>{command('recheck','Recheck state',s.idx)}{command('retry','Retry step',s.idx)}</>}</div>}</div>)}</div>
  {j.plan&&<details><summary>Original plan</summary><Plan plan={j.plan}/></details>}</div></details>
 }
