@@ -26,13 +26,46 @@ final class AppModel: ObservableObject {
     }
     private var poller: Task<Void, Never>?
 
+    init() {
+        #if DEBUG
+        // Screenshot mode for CI: a sample night without a controller.
+        if let i = CommandLine.arguments.firstIndex(of: "-preview"), i + 1 < CommandLine.arguments.count {
+            preview = true
+            paired = true
+            status = Self.sample(CommandLine.arguments[i + 1])
+            updated = Date()
+        }
+        #endif
+    }
+
+    private(set) var preview = false
+
+    #if DEBUG
+    static func sample(_ kind: String) -> Status? {
+        let f = ISO8601DateFormatter()
+        f.timeZone = TimeZone(identifier: "Australia/Perth")
+        func at(_ m: Double) -> String { f.string(from: Date().addingTimeInterval(m * 60)) }
+        let tail = #""hosts":[{"id":"nas","name":"TrueNAS","state":"on"},{"id":"pve","name":"proxmox","state":"on"}],"guests":{"running":37,"total":45},"ups":{"name":"powershield","online":true,"charge":100,"runtime_s":2460,"load_w":231},"last":{"id":"j0","kind":"startup","state":"completed","finished_at":"\#(at(-900))","total":2,"done":2}"#
+        let json: String
+        switch kind {
+        case "warning":
+            json = #"{"timezone":"Australia/Perth","version":"v0.5.0","armed":true,"routine":{"name":"Night","armed":true,"next":{"key":"k","at":"\#(at(8))","planned":"\#(at(8))","wake_at":"\#(at(428))"}},"job":{"id":"j","key":"k","kind":"shutdown","state":"pending"},\#(tail)}"#
+        case "asleep":
+            json = #"{"timezone":"Australia/Perth","version":"v0.5.0","armed":true,"routine":{"name":"Night","armed":true},"asleep":{"since":"\#(at(-60))","wake_at":"\#(at(360))"},"hosts":[{"id":"nas","name":"TrueNAS","state":"off"},{"id":"pve","name":"proxmox","state":"off"}],"guests":{"running":0,"total":45},"ups":{"name":"powershield","online":true,"charge":100,"runtime_s":9000,"load_w":38},"last":{"id":"j1","kind":"shutdown","state":"completed","finished_at":"\#(at(-60))","total":47,"done":47}}"#
+        default:
+            json = #"{"timezone":"Australia/Perth","version":"v0.5.0","armed":true,"routine":{"name":"Night","armed":true,"next":{"key":"k","at":"\#(at(95))","planned":"\#(at(215))","wake_at":"\#(at(635))"}},\#(tail)}"#
+        }
+        return try? Status.decode(Data(json.utf8))
+    }
+    #endif
+
     var url: String { Store.pairing?.url ?? "" }
     var pinned: Bool { Store.pairing?.pin != nil }
 
     /// Refresh every 15 seconds while the app is on screen.
     func foreground(_ on: Bool) {
         poller?.cancel()
-        guard on, paired else { return }
+        guard on, paired, !preview else { return }
         poller = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.refresh(quiet: true)

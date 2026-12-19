@@ -175,7 +175,31 @@ jobs:
         working-directory: mobile/ios
         run: |
           sim=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for r in sorted(d, reverse=True) if "iOS" in r for x in d[r] if x["name"].startswith("iPhone")))')
-          xcodebuild test -project RackPilot.xcodeproj -scheme RackPilot -destination "id=$sim" -quiet
+          xcodebuild test -project RackPilot.xcodeproj -scheme RackPilot -destination "id=$sim" -derivedDataPath sim -quiet
+          echo "SIM=$sim" >>"$GITHUB_ENV"
+      - name: Screenshots
+        working-directory: mobile/ios
+        run: |
+          xcrun simctl boot "$SIM" || true
+          xcrun simctl bootstatus "$SIM" -b
+          xcrun simctl status_bar "$SIM" override --time 21:00 --batteryState charged --batteryLevel 100 || true
+          app=$(find sim/Build/Products -name RackPilot.app -path '*iphonesimulator*' | head -1)
+          xcrun simctl install "$SIM" "$app"
+          mkdir -p screenshots
+          for kind in pair early warning asleep; do
+            xcrun simctl terminate "$SIM" io.github.palermostest25.rackpilot || true
+            if [[ $kind == pair ]]; then
+              xcrun simctl launch "$SIM" io.github.palermostest25.rackpilot
+            else
+              xcrun simctl launch "$SIM" io.github.palermostest25.rackpilot -preview "$kind"
+            fi
+            sleep 4
+            xcrun simctl io "$SIM" screenshot "screenshots/$kind.png"
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ios-screenshots
+          path: mobile/ios/screenshots/
       - name: Build unsigned IPA
         working-directory: mobile/ios
         run: |
