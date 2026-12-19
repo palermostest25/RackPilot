@@ -159,6 +159,9 @@ func (a *App) maintenance(ctx context.Context) {
 		return
 	}
 	var checked time.Time
+	// No automatic install in the first ten minutes after start: a freshly
+	// booted controller first observes the rack and resumes any job.
+	started := time.Now()
 	for ctx.Err() == nil {
 		now := time.Now()
 		for _, query := range []string{"DELETE FROM sessions WHERE expires_at<unixepoch()", "DELETE FROM action_tokens WHERE expires_at<unixepoch()-86400", "DELETE FROM enroll_tokens WHERE expires_at<unixepoch()-86400"} {
@@ -175,7 +178,7 @@ func (a *App) maintenance(ctx context.Context) {
 			checked = now
 			a.checkUpdate(ctx)
 		}
-		if a.cfg.Bool("updates.auto") {
+		if a.cfg.Bool("updates.auto") && time.Since(started) >= 10*time.Minute {
 			a.autoUpdate(ctx)
 		}
 		select {
