@@ -126,10 +126,13 @@ test("Simple and Expert views, guided host setup", async ({page})=>{
   await page.getByRole("button",{name:"Windows",exact:true}).click()
   await expect(page.getByText(/No SSH password needed/)).toBeVisible()
   await page.getByLabel("Host name").fill("Office "+test.info().project.name)
+  await page.locator("details.advanced > summary", { hasText: "Advanced" }).click()
   await page.getByLabel("Powered by").selectOption("")
   await page.getByRole("button",{name:/Save host and get installer/}).click()
   await expect(page.getByText(/Elevated 64-bit PowerShell/)).toBeVisible()
   await expect(page.getByRole("button",{name:/Generate installer/})).toBeDisabled()
+  await page.locator("details.advanced > summary", { hasText: "Advanced" }).click()
+  await expect(page.getByLabel("Architecture")).toBeVisible()
   expect(errors).toEqual([])
 })
 
@@ -168,5 +171,53 @@ test("test run menu explains the real outage and refuses an unarmed test",async(
  await expect(page.getByRole("heading",{name:"10-minute shutdown test"})).toBeVisible()
  await expect(page.getByText(/Arm the master switch and a/)).toBeVisible()
  await expect(page.getByRole("button",{name:"Start live test"})).toHaveCount(0)
+ expect(errors).toEqual([])
+})
+
+test("shared pages keep the selected menu and align test results with the title", async ({page})=>{
+ const errors=watch(page)
+ const go=async(name:string)=>{
+   if(test.info().project.name==="phone")await page.getByRole("button",{name:"Open menu"}).click()
+   await page.locator("nav").getByRole("link",{name,exact:true}).click()
+   await expect(page.locator("h1")).toHaveText(name)
+ }
+ await page.route("**/api/v1/state",async route=>{
+   const response=await route.fetch()
+   const data=await response.json()
+   data.jobs=[
+     {id:"up",kind:"startup",state:"completed",meta:{test_run:true,parent_job_id:"down"}},
+     {id:"down",kind:"shutdown",state:"failed",meta:{test_run:true},steps:[{idx:0,name:"Archive",state:"blocked"},{idx:1,name:"Storage",state:"blocked",blocked_by:"waiting on Archive"}]}
+   ]
+   await route.fulfill({response,json:data})
+ })
+ await page.goto("/#simple")
+ await expect(page.locator("h1")).toHaveText("Night routine")
+ await go("Test run")
+ await expect(page.getByRole("heading",{name:"Shutdown failed"})).toBeVisible()
+ await expect(page.getByText("Could not stop Archive.",{exact:true})).toBeVisible()
+ await expect(page.getByLabel("Test status")).toContainText("Early recovery completed")
+ if(test.info().project.name==="desktop")await page.setViewportSize({width:1920,height:960})
+ const title=await page.locator("h1").boundingBox()
+ for(const card of await page.locator(".simpleWidth > section").all()){
+   expect(Math.abs((await card.boundingBox())!.x-title!.x)).toBeLessThan(1)
+ }
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width)
+ await page.getByRole("link",{name:"View details"}).click()
+ await expect(page.locator("h1")).toHaveText("Activity")
+ await page.reload()
+ await expect(page.locator("nav a")).toHaveCount(4)
+ await expect(page.getByRole("button",{name:"Simple",exact:true})).toHaveAttribute("aria-pressed","true")
+ await page.getByRole("button",{name:"Expert",exact:true}).click()
+ await expect(page.locator("h1")).toHaveText("Overview")
+ if(test.info().project.name==="phone")await page.getByRole("button",{name:"Open menu"}).click()
+ await expect(page.locator("nav a[href='#ups']")).toHaveCount(0)
+ await page.locator("nav").getByRole("button",{name:"Advanced",exact:true}).click()
+ await expect(page.locator("nav a[href='#ups']")).toHaveCount(1)
+ if(test.info().project.name==="phone")await page.getByRole("button",{name:"Close menu"}).click()
+ for(const title of ["Night routine","Test run","Activity","Add host"]){
+   await go(title)
+   await expect(page.locator("nav a[href='#systems']")).toHaveCount(1)
+   await expect(page.getByRole("button",{name:"Expert",exact:true})).toHaveAttribute("aria-pressed","true")
+ }
  expect(errors).toEqual([])
 })

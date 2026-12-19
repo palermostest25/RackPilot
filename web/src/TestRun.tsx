@@ -104,10 +104,19 @@ export default function TestRun({ data, refresh }: Props) {
   const [selected, pick] = useState(""),
     [review, setReview] = useState<any>(),
     [confirm, type] = useState(""),
-    [sent, mark] = useState(false);
+    [submitted, mark] = useState<any>();
   const schedule = eligible.find((s: any) => s.id === selected) || eligible[0];
   const jobs = data.jobs.filter((j: any) => j.meta?.test_run);
-  const latest = jobs[0];
+  const latest = submitted && !jobs.some((j: any) => j.id === submitted.id)
+    ? submitted
+    : jobs[0];
+  const down = latest?.kind === "startup"
+    ? jobs.find((j: any) => j.id === latest.meta.parent_job_id)
+    : latest;
+  const failed = down?.state === "failed";
+  const blockers = down?.steps?.filter((s: any) =>
+    ["blocked", "failed", "unknown"].includes(s.state) && !s.blocked_by,
+  ).map((s: any) => s.name) ?? [];
   const active =
     latest && ["pending", "running", "blocked"].includes(latest.state);
   const live = data.settings["automation.armed"] && schedule;
@@ -116,19 +125,28 @@ export default function TestRun({ data, refresh }: Props) {
     type("");
     if (mode === "preview") setReview({ ...r, id: schedule.id });
     else {
-      mark(true);
+      mark(r);
       setReview(undefined);
       refresh();
     }
   };
   return (
     <div className="simpleWidth stack">
-      {(latest || sent) && (
-        <section className="card stack">
+      {latest && (
+        <section className="card stack" aria-label="Test status">
           <div className="between">
-            <h2>{latest?.reason || "Test queued"}</h2>
-            <Badge value={latest?.state || "pending"} />
+            <h2>{failed ? "Shutdown failed" : latest.kind === "startup" ? "Automatic startup" : "Test shutdown"}</h2>
+            <Badge value={failed ? "failed" : latest.state} />
           </div>
+          <small>{when(down?.created_at ?? latest.created_at, data.settings["general.timezone"])}</small>
+          {failed && (
+            <div className="notice warn">
+              {blockers.length > 0 && <p>Could not stop {blockers.join(", ")}.</p>}
+              {latest.kind === "startup" ? (
+                <div className="row">Early recovery <Badge value={latest.state} /></div>
+              ) : "Check Activity for the recovery status."}
+            </div>
+          )}
           {latest?.state === "pending" && (
             <p>
               {latest.kind === "startup" ? "Automatic startup" : "Shutdown"} at{" "}
@@ -142,12 +160,12 @@ export default function TestRun({ data, refresh }: Props) {
             </p>
           )}
           <div className="row">
-            <a href="#activity">View progress</a>
+            <a href="#activity">{active ? "View progress" : "View details"}</a>
             {latest?.state === "pending" && latest.kind === "shutdown" && (
               <Action
                 run={async () => {
                   await api("job", { id: latest.id, action: "cancel" });
-                  mark(false);
+                  mark(undefined);
                   refresh();
                 }}
               >
@@ -229,7 +247,7 @@ export default function TestRun({ data, refresh }: Props) {
                   </label>
                   <Action
                     className="danger"
-                    disabled={confirm !== "TEST" || (sent && !latest)}
+                    disabled={confirm !== "TEST"}
                     run={() => submit("start")}
                   >
                     Start live test

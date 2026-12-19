@@ -3,25 +3,28 @@ import {ChevronRight,Check} from 'lucide-react'
 import {api,notify,type Props} from './shared'
 import {Action,Form,download,fields,list} from './ui'
 function SettingsForm({data,refresh,general=false}:Props & {general?:boolean}){
- const [changes,set]=useState<any>({}),[query,search]=useState(''),[expert,advanced]=useState(false)
- const defs=data.schema.filter((d:any)=>general?d.section==='General':(!d.expert||expert||query)&&[d.section,d.label,d.help,d.key].join(' ').toLowerCase().includes(query.toLowerCase()))
- const sections=Array.from(new Set<string>(defs.map((d:any)=>d.section)))
+ const [changes,set]=useState<any>({}),[query,search]=useState('')
+ const match=(d:any)=>[d.section,d.label,d.help,d.key].join(' ').toLowerCase().includes(query.toLowerCase())
+ const basic=data.schema.filter((d:any)=>(general?d.section==='General':!d.expert)&&match(d))
+ const advanced=general?[]:data.schema.filter((d:any)=>d.expert&&match(d))
  const count=Object.keys(changes).length
+ const renderGroups=(defs:any[])=>Array.from(new Set<string>(defs.map((d:any)=>d.section))).map(section=><section key={section} className="card"><h2>{section}</h2>{defs.filter((d:any)=>d.section===section).map((d:any)=>{
+ const val=changes[d.key]??data.settings[d.key]??d.default
+ const update=(v:any)=>set({...changes,[d.key]:v})
+ const numeric=['int','float'].includes(d.type)
+ return <div key={d.key} className="setting item"><div><label htmlFor={d.key}>{d.label}{d.unit?' ('+d.unit+')':''}</label><small>{d.help}</small></div>
+ {d.type==='bool'?<input type="checkbox" id={d.key} checked={val} onChange={e=>update(e.target.checked)}/>:d.type==='enum'?<select id={d.key} value={val} onChange={e=>update(e.target.value)}>{d.options.map((o:string)=><option key={o}>{o}</option>)}</select>:<input id={d.key} type={numeric?'number':'text'} min={d.min} max={d.max} step={d.type==='float'?'any':undefined} required={numeric} value={Array.isArray(val)?val.join(', '):val} onChange={e=>update(numeric&&e.target.value!==''?e.target.valueAsNumber:e.target.value)}/>}</div>
+ })}</section>)
  return <Form submit={async()=>{
  const values={...changes}
  const dangerous=data.schema.filter((d:any)=>{if(d.type==='list'&&d.key in values)values[d.key]=list(values[d.key]);return d.dangerous&&values[d.key]})
  if(dangerous.length&&prompt('Verify recovery access, protected loads, successful dry runs and tested notifications. Type ARM to enable '+dangerous.map((x:any)=>x.label).join(', '))!=='ARM')return
  await api('settings',{values,confirm:dangerous.length?'ARM':undefined});set({});refresh();notify('Settings saved')
  }}>
- {!general&&<div className="row"><input aria-label="Search settings" type="search" placeholder="Search all settings" value={query} onChange={e=>search(e.target.value)}/><label className="check"><input type="checkbox" checked={expert} onChange={e=>advanced(e.target.checked)}/>Expert settings</label></div>}
- {!sections.length&&<p>No settings match this search.</p>}
- {sections.map(section=><section key={section} className="card"><h2>{section}</h2>{defs.filter((d:any)=>d.section===section).map((d:any)=>{
- const val=changes[d.key]??data.settings[d.key]??d.default
- const update=(v:any)=>set({...changes,[d.key]:v})
- const numeric=['int','float'].includes(d.type)
- return <div key={d.key} className="setting item"><div><label htmlFor={d.key}>{d.label}{d.unit?' ('+d.unit+')':''}</label><small>{d.help}</small></div>
- {d.type==='bool'?<input type="checkbox" id={d.key} checked={val} onChange={e=>update(e.target.checked)}/>:d.type==='enum'?<select id={d.key} value={val} onChange={e=>update(e.target.value)}>{d.options.map((o:string)=><option key={o}>{o}</option>)}</select>:<input id={d.key} type={numeric?'number':'text'} min={d.min} max={d.max} step={d.type==='float'?'any':undefined} required={numeric} value={Array.isArray(val)?val.join(', '):val} onChange={e=>update(numeric&&e.target.value!==''?e.target.valueAsNumber:e.target.value)}/>}</div>
- })}</section>)}
+ {!general&&<div className="row"><input aria-label="Search settings" type="search" placeholder="Search all settings" value={query} onChange={e=>search(e.target.value)}/></div>}
+ {!basic.length&&!advanced.length&&<p>No settings match this search.</p>}
+ {renderGroups(basic)}
+ {advanced.length>0&&<details className="advanced" open={!!query}><summary>Advanced settings ({advanced.length})</summary><div className="stack">{renderGroups(advanced)}</div></details>}
  <div className={'row '+(count?'sticky':'')}><button className="primary" disabled={!count}>Save settings{count?' ('+count+')':''}</button>{!!count&&<button type="button" onClick={()=>set({})}>Discard changes</button>}</div>
  </Form>
 }

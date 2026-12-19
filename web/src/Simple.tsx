@@ -120,14 +120,18 @@ export function AddHost({ data, refresh }: Props) {
             </button>
           ))}
         </div>
-        <p className="muted">
-          {agent
-            ? "Run one command on the host, paste a one-time code, then approve its fingerprint here. No SSH password needed."
-            : pve
+        {!agent && (
+          <p className="muted">
+            {pve
               ? "Connect once using a Proxmox API token, then preview the nodes and guests before importing."
               : "Use a dedicated TrueNAS API key. RackPilot will start with read-only monitoring."}
-        </p>
-        {pve && <Setup />}
+          </p>
+        )}
+        {agent && (
+          <p className="muted">
+            Give this host a name to get the one-line install command and code. No SSH password needed.
+          </p>
+        )}
         <Form
           submit={async () => {
             if (!name.trim()) throw Error("Enter a host name.");
@@ -187,22 +191,6 @@ export function AddHost({ data, refresh }: Props) {
                 placeholder="Office server"
               />
             </label>
-            {!!data.domains.length && (
-              <label>
-                Powered by
-                <select
-                  value={domain}
-                  onChange={(e) => setDomain(e.target.value)}
-                >
-                  <option value="">Assign later</option>
-                  {data.domains.map((d: any) => (
-                    <option key={d.id} value={d.id}>
-                      {d.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
           </div>
           {!agent && (
             <>
@@ -241,15 +229,41 @@ export function AddHost({ data, refresh }: Props) {
                   onChange={(e) => password(e.target.value)}
                 />
               </label>
-              <label>
-                Certificate fingerprint for self-signed HTTPS
-                <input
-                  value={pin}
-                  onChange={(e) => pinCert(e.target.value)}
-                  placeholder="SHA-256 · leave blank for a trusted certificate"
-                />
-              </label>
             </>
+          )}
+          {(!!data.domains.length || !agent) && (
+            <details className="advanced">
+              <summary>Advanced</summary>
+              <div className="stack">
+                {!!data.domains.length && (
+                  <label>
+                    Powered by
+                    <select
+                      value={domain}
+                      onChange={(e) => setDomain(e.target.value)}
+                    >
+                      <option value="">Assign later</option>
+                      {data.domains.map((d: any) => (
+                        <option key={d.id} value={d.id}>
+                          {d.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {!agent && (
+                  <label>
+                    Certificate fingerprint for self-signed HTTPS
+                    <input
+                      value={pin}
+                      onChange={(e) => pinCert(e.target.value)}
+                      placeholder="SHA-256 · leave blank for a trusted certificate"
+                    />
+                  </label>
+                )}
+                {pve && <Setup />}
+              </div>
+            </details>
           )}
           <div className="row">
             <button className="primary">

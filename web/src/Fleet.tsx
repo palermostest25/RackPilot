@@ -185,9 +185,8 @@ export function Agents({ data, refresh, initial }: Props & { initial?: any }) {
         </div>
         {initial ? (
           <p>
-            Choose the processor, then generate the command. Run it on{" "}
-            {initial.name} and paste the code when prompted. No SSH credentials
-            needed.
+            Generate the command below, run it on {initial.name}, and paste the
+            one-time code when prompted. No SSH credentials needed.
           </p>
         ) : (
           <p>
@@ -213,67 +212,48 @@ export function Agents({ data, refresh, initial }: Props & { initial?: any }) {
             </div>
           )
         )}
-        <fieldset
-          className="fields"
-          disabled={busy}
-          style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}
-        >
-          {!initial && (
-            <>
-              {" "}
-              <label>
-                Target system
-                <select
-                  value={system}
-                  onChange={(e) => {
-                    issue(undefined);
-                    setSystem(e.target.value);
-                  }}
-                >
-                  <option value="">Select a system</option>
-                  {systems.map((s) => (
-                    <option value={s.id} key={s.id}>
-                      {s.name} · {s.kind}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                Platform
-                <select
-                  value={os}
-                  onChange={(e) => {
-                    issue(undefined);
-                    setOS(e.target.value);
-                    setArch("amd64");
-                  }}
-                >
-                  {Object.entries(platforms).map(([k, v]) => (
-                    <option key={k} value={k}>
-                      {v}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </>
-          )}
-          <label>
-            Architecture
-            <select
-              value={arch}
-              onChange={(e) => {
-                issue(undefined);
-                setArch(e.target.value);
-              }}
-            >
-              <option value="amd64">Intel / AMD (64-bit)</option>
-              <option value="arm64">
-                {os === "darwin" ? "Apple silicon" : "ARM64"}
-              </option>
-              {os === "linux" && <option value="armv7">ARMv7</option>}
-            </select>
-          </label>
-        </fieldset>
+        {!initial && (
+          <fieldset
+            className="fields"
+            disabled={busy}
+            style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}
+          >
+            <label>
+              Target system
+              <select
+                value={system}
+                onChange={(e) => {
+                  issue(undefined);
+                  setSystem(e.target.value);
+                }}
+              >
+                <option value="">Select a system</option>
+                {systems.map((s) => (
+                  <option value={s.id} key={s.id}>
+                    {s.name} · {s.kind}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Platform
+              <select
+                value={os}
+                onChange={(e) => {
+                  issue(undefined);
+                  setOS(e.target.value);
+                  setArch("amd64");
+                }}
+              >
+                {Object.entries(platforms).map(([k, v]) => (
+                  <option key={k} value={k}>
+                    {v}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </fieldset>
+        )}
         <div className="between">
           <small>
             {os === "windows"
@@ -281,7 +261,7 @@ export function Agents({ data, refresh, initial }: Props & { initial?: any }) {
               : os === "linux"
                 ? "sudo · curl · systemd 247+ · polkit"
                 : "sudo · curl · launchd"}{" "}
-            · HTTPS certificate checked
+            · {arch === "arm64" ? (os === "darwin" ? "Apple silicon" : "ARM64") : arch === "armv7" ? "ARMv7" : "Intel / AMD (64-bit)"} · HTTPS certificate checked
           </small>
           <button
             className="primary"
@@ -314,32 +294,60 @@ export function Agents({ data, refresh, initial }: Props & { initial?: any }) {
               text={issued.Command}
             />
             <Command label="One-time code" text={issued.Token} />
-            <details>
-              <summary>Inspect before installation · {issued.Artifact}</summary>
-              <p>
-                Controller {data.version}. Check the binary hash against the
-                release checksums independently.
-              </p>
-              <pre>
-                Agent SHA-256 {issued.Checksum}
-                {"\n"}Script SHA-256 {issued.ScriptHash}
-              </pre>
-              <Command
-                label="Download, verify and print only"
-                text={issued.Inspect}
-              />
-              <pre>{issued.Source}</pre>
-              <p>{issued.Logs}</p>
-              <Command
-                label="Uninstall locally after revocation"
-                text={issued.Uninstall}
-              />
-            </details>
             <button onClick={() => issue(undefined)}>
               Hide installer and code
             </button>
           </div>
         )}
+        <details className="advanced">
+          <summary>Advanced</summary>
+          <div className="stack">
+            <fieldset
+              className="fields"
+              disabled={busy}
+              style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}
+            >
+              <label>
+                Architecture
+                <select
+                  value={arch}
+                  onChange={(e) => {
+                    issue(undefined);
+                    setArch(e.target.value);
+                  }}
+                >
+                  <option value="amd64">Intel / AMD (64-bit)</option>
+                  <option value="arm64">
+                    {os === "darwin" ? "Apple silicon" : "ARM64"}
+                  </option>
+                  {os === "linux" && <option value="armv7">ARMv7</option>}
+                </select>
+              </label>
+            </fieldset>
+            {issued && (
+              <>
+                <p>
+                  Controller {data.version} · {issued.Artifact}. Check the
+                  binary hash against the release checksums independently.
+                </p>
+                <pre>
+                  Agent SHA-256 {issued.Checksum}
+                  {"\n"}Script SHA-256 {issued.ScriptHash}
+                </pre>
+                <Command
+                  label="Download, verify and print only"
+                  text={issued.Inspect}
+                />
+                <pre>{issued.Source}</pre>
+                <p>{issued.Logs}</p>
+                <Command
+                  label="Uninstall locally after revocation"
+                  text={issued.Uninstall}
+                />
+              </>
+            )}
+          </div>
+        </details>
       </section>
       <section className="card stack">
         <div className="between">

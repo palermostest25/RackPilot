@@ -20,20 +20,23 @@ function Editor({data,schedule,done}:{data:any,schedule:any,done:()=>void}){
  const kwh=selected.filter((x:any)=>!x.always_on&&!x.schedule_excluded&&!x.control_plane&&!x.maintenance).reduce((sum:number,x:any)=>sum+Math.max(0,x.watts_on-x.watts_standby),0)*((1440+b-a)%1440)/60000
  return <Form className="card stack" submit={async()=>{await save('schedule',s);done()}}>
  <div className="between"><h2>{s.id?'Edit schedule':'New schedule'}</h2><button type="button" onClick={done}>Cancel</button></div>
- <div className="fields">{f('name','Schedule name','text',{required:true})}{f('timezone','Timezone override','text',{placeholder:data.settings['general.timezone']})}</div>
+ <div className="fields">{f('name','Schedule name','text',{required:true})}</div>
  <Timeline s={s}/>
  <div className="grid">{['shutdown_at','start_at'].map((k,i)=><div key={k}>{f(k,i?'Startup time':'Shutdown time','time',{required:true,disabled:i===1&&!s.start_enabled})}<input aria-label={i?'Startup slider':'Shutdown slider'} type="range" min="0" max="1439" step="1" disabled={i===1&&!s.start_enabled} value={minutes(s[k])} aria-valuetext={s[k]} onChange={e=>set({...s,[k]:hhmm(e.target.valueAsNumber)})}/></div>)}</div>
  {f('start_enabled','Schedule paired startup','check')}
  <Choices label="Shutdown days" items={days} values={days.filter((_,i)=>s.days[i])} onChange={v=>set({...s,days:days.map(day=>v.includes(day))})}/>
- <div className="fields">{f('warning_min','Advance warning (0–240 min)','number',{min:0,max:240,required:true})}{f('catch_up_min','Catch-up (min, 0 uses default)','number',{min:0,max:240,required:true})}{f('pause_until','Pause until (browser time)','datetime-local')}</div>
- <div className="row"><label>Skip shutdown date<input type="date" value={date} onChange={e=>select(e.target.value)}/></label><button type="button" disabled={!date||s.exceptions?.includes(date)} onClick={()=>{set({...s,exceptions:[...s.exceptions||[],date]});select('')}}>Add exception</button>{s.exceptions?.map((d:string)=><button key={d} type="button" aria-label={'Remove '+d} onClick={()=>set({...s,exceptions:s.exceptions.filter((v:string)=>v!==d)})}>{d} ×</button>)}</div>
- <div className="grid">{['systems','groups','domains','sites'].map(k=><Choices key={k} label={k[0].toUpperCase()+k.slice(1)} items={data[k]} values={s.targets[k]} onChange={v=>set({...s,targets:{...s.targets,[k]:v}})}/>)}</div>
+ <Choices label="Systems" items={data.systems} values={s.targets.systems} onChange={v=>set({...s,targets:{...s.targets,systems:v}})}/>
  <div className="notice">{selected.length} direct targets · {selected.map((x:any)=>x.name).join(', ')}{s.start_enabled&&<div>Estimated {kwh.toFixed(2)} kWh saved per run from entered watts, before dependencies and exceptions.</div>}</div>
- {f('block_if_warning_undelivered','Block shutdown if warning delivery fails','check')}
  {f('enabled','Enable schedule','check')}
- {f('outlet_cut','Request commissioned outlet cutoff after verified shutdown','check')}
  {f('armed','Arm live actions when master switch is enabled','check')}
  {(s.armed||s.outlet_cut)&&<div className="notice warn">Confirm successful dry runs, independent shutdown evidence, tested recovery and protected always-on loads before arming.</div>}
+ <details className="advanced"><summary>Advanced</summary><div className="stack">
+ <div className="fields">{f('timezone','Timezone override','text',{placeholder:data.settings['general.timezone']})}{f('warning_min','Advance warning (0–240 min)','number',{min:0,max:240,required:true})}{f('catch_up_min','Catch-up (min, 0 uses default)','number',{min:0,max:240,required:true})}{f('pause_until','Pause until (browser time)','datetime-local')}</div>
+ <div className="row"><label>Skip shutdown date<input type="date" value={date} onChange={e=>select(e.target.value)}/></label><button type="button" disabled={!date||s.exceptions?.includes(date)} onClick={()=>{set({...s,exceptions:[...s.exceptions||[],date]});select('')}}>Add exception</button>{s.exceptions?.map((d:string)=><button key={d} type="button" aria-label={'Remove '+d} onClick={()=>set({...s,exceptions:s.exceptions.filter((v:string)=>v!==d)})}>{d} ×</button>)}</div>
+ <div className="grid">{['groups','domains','sites'].map(k=><Choices key={k} label={k[0].toUpperCase()+k.slice(1)} items={data[k]} values={s.targets[k]} onChange={v=>set({...s,targets:{...s.targets,[k]:v}})}/>)}</div>
+ {f('block_if_warning_undelivered','Block shutdown if warning delivery fails','check')}
+ {f('outlet_cut','Request commissioned outlet cutoff after verified shutdown','check')}
+ </div></details>
  <div className="between"><button className="primary">Save schedule</button><Remove kind="schedule" value={s} done={done}/></div></Form>
 }
 export default function Schedules({data,refresh}:Props){

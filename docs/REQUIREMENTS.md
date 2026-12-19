@@ -13,7 +13,7 @@ Hardware status refers to end-to-end power operations. A read-only connection ch
 
 | Requirement | Code | Tests | Status |
 |---|---|---|---|
-| Simple and Expert navigation, guided host setup | `web/src/Simple.tsx`, `web/src/Fleet.tsx` | desktop and mobile Playwright | tested |
+| Simple and Expert navigation with collapsible Advanced section and form dropdowns, shared menu persistence, paired test results and guided host setup | `web/src/main.tsx`, `web/src/Simple.tsx`, `web/src/Fleet.tsx`, `web/src/Systems.tsx`, `web/src/Schedules.tsx`, `web/src/Power.tsx`, `web/src/Preferences.tsx` | desktop and mobile Playwright | tested |
 | Review before atomic schedule, plug, optional outage and master activation | `internal/server/routine.go` | `TestSimpleRoutine`, Playwright | simulated |
 | Agent installer using direct HTTPS with a self-signed controller | `internal/fleet/install.go`, `cmd/agent` | `TestSelfSignedInstaller` | tested on Linux with a TLS fixture, **hw** |
 | Ordered physical server and storage shutdown on a shared plug | `internal/engine/executor.go`, `guards.go` | `TestStorageShutdownOnSharedStrip`, `TestGraceRequiresAcknowledgedPhysicalShutdown` | simulated, **hw** |
@@ -85,7 +85,7 @@ Hardware status refers to end-to-end power operations. A read-only connection ch
 | Proxmox: least-privilege role/token commands | `proxmox/inventory.go`, Proxmox screen | `TestInventoryAndDiagnostics` | tested |
 | Proxmox: snapshot running guests, restore only those, onboot conflicts | `engine/plan.go`, `executor.go` | `TestSchedulerStartupRestoresOnlyWhatItStopped`, `TestRestartReconcilesWithoutResending` | tested |
 | Stuck guest: block host and shared outlet, alert, retry/recheck, no force | `engine/executor.go` | `TestStuckGuestBlocksHostAndNeverForces`, `TestExcludedGuestBlocksHost` | tested |
-| Kemp: read-only API test, guided manual shutdown, verified by guest state | `internal/adapters/kemp` | `TestShutdownIsManualAndTestIsReadOnly` | tested |
+| Kemp: read-only API test, guided manual shutdown default, opt-in REST API `/access/shutdown` verified by guest state | `internal/adapters/kemp` | `TestShutdownIsManualAndTestIsReadOnly`, `TestAPIShutdownAndAuthFailure` | tested |
 | TrueNAS SCALE: version-gated shutdown, job inhibitors | `internal/adapters/truenas` | `truenas_test.go` | tested (fake); **hw** |
 | Redfish: discover, `GracefulShutdown`/`On` only if advertised, pinning | `internal/adapters/redfish` | `redfish_test.go` (incl. iLO 4 without graceful) | tested (fake); **hw** |
 | IPMI LANPlus: status/on/soft, password via env, no off/cycle | `internal/adapters/ipmi` | `ipmi_test.go` | tested (fake ipmitool); **hw** |

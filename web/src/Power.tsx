@@ -415,19 +415,12 @@ function Source({
       >
         <div className="fields">
           {f("name", "Source name", "text", { required: true })}
-          {f("site_id", "Site", options(data.sites))}
           {f("host", "Private host or IP", "text", { required: true })}
           {f("port", "NUT port", "number", {
             min: 1,
             max: 65535,
             required: true,
           })}
-          {f("poll_sec", "Poll seconds · 0 uses global setting", "number", {
-            min: 0,
-            max: 120,
-          })}
-          {f("tls", "Require STARTTLS", "check")}
-          {src.tls && f("pin_sha256", "Optional verified SHA-256 leaf pin")}
         </div>
         <div>
           <Action
@@ -471,23 +464,35 @@ function Source({
             independent network management.
           </p>
         )}
-        <details>
-          <summary>Optional command account</summary>
-          <p>
-            Monitoring is anonymous. Use a separate account restricted to
-            commissioned commands. Remote writes require TLS.
-          </p>
-          <div className="fields">
-            {f("username", "Command username · clear to remove")}
-            <label>
-              Password {src.has_secret ? "· blank keeps saved value" : ""}
-              <input
-                type="password"
-                autoComplete="new-password"
-                value={password}
-                onChange={(e) => secret(e.target.value)}
-              />
-            </label>
+        <details className="advanced">
+          <summary>Advanced</summary>
+          <div className="stack">
+            <div className="fields">
+              {f("site_id", "Site", options(data.sites))}
+              {f("poll_sec", "Poll seconds · 0 uses global setting", "number", {
+                min: 0,
+                max: 120,
+              })}
+              {f("tls", "Require STARTTLS", "check")}
+              {src.tls && f("pin_sha256", "Optional verified SHA-256 leaf pin")}
+            </div>
+            <p>
+              Optional command account. Monitoring is anonymous. Use a separate
+              account restricted to commissioned commands. Remote writes require
+              TLS.
+            </p>
+            <div className="fields">
+              {f("username", "Command username · clear to remove")}
+              <label>
+                Password {src.has_secret ? "· blank keeps saved value" : ""}
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  value={password}
+                  onChange={(e) => secret(e.target.value)}
+                />
+              </label>
+            </div>
           </div>
         </details>
         <div className="row">
@@ -574,13 +579,11 @@ function Domain({
       >
         <div className="fields">
           {f("name", "Domain name", "text", { required: true })}
-          {f("site_id", "Site", options(data.sites))}
-          {f("policy_owner", "Outage responsibility", [
-            { id: "coexist", name: "Coexist with native NUT" },
-            { id: "native", name: "Native NUT only" },
-            { id: "rackpilot", name: "Controller orchestrates" },
+          {p("recovery_mode", "Recovery", [
+            { id: "previous", name: "Previously running" },
+            { id: "list", name: "Explicit list" },
+            { id: "remain_off", name: "Remain off" },
           ])}
-          {f("always_on", "Always on · protect from shutdown", "check")}
         </div>
         <Choices
           label="UPS feeds · any outage triggers, all must recover"
@@ -608,22 +611,6 @@ function Domain({
           {systems.map((a: any) => a.name).join(", ") || "None yet"}. Assign in{" "}
           <a href="#systems">Systems</a> after saving.
         </p>
-        <div className="notice warn">
-          Existing upsmon rules remain independent. Verify native policy
-          locally. A powered-down telemetry source cannot restart itself. Allow
-          for the slowest guest and battery aging. Native shutdown or battery
-          exhaustion can still remove power.
-        </div>
-        <div className="fields">
-          {knobs.map(([k, l, min, max]) =>
-            p(k, l, "number", { min, max, required: true }),
-          )}
-          {p("recovery_mode", "Recovery", [
-            { id: "previous", name: "Previously running" },
-            { id: "list", name: "Explicit list" },
-            { id: "remain_off", name: "Remain off" },
-          ])}
-        </div>
         {d.policy.recovery_mode === "list" && (
           <Choices
             label="Start these systems"
@@ -635,36 +622,6 @@ function Domain({
             }}
           />
         )}
-        {p(
-          "outlet_cut",
-          "After the outage shutdown, cut this domain's cut-enabled outlets and switch them back on first when mains returns",
-          "check",
-        )}
-        {p(
-          "suppress_schedules",
-          "Suppress schedules during outages and stale data",
-          "check",
-        )}
-        {p(
-          "cancel_if_mains_returns",
-          "Cancel before the first request if mains returns",
-          "check",
-        )}
-        {p(
-          "stale_is_outage",
-          "Continue countdown after telemetry loss on sustained battery",
-          "check",
-        )}
-        {p(
-          "shed_low_priority",
-          "Shed lower priorities after debounce",
-          "check",
-        )}
-        {d.policy.shed_low_priority &&
-          p("shed_priority_below", "Shed priorities below", "number", {
-            min: 1,
-            required: true,
-          })}
         <p>
           Shutdown window ·{" "}
           {Math.max(
@@ -675,6 +632,61 @@ function Domain({
           shutdown.
         </p>
         {f("outage_armed", "Arm outage actions for this domain", "check")}
+        <details className="advanced">
+          <summary>Advanced</summary>
+          <div className="stack">
+            <div className="fields">
+              {f("site_id", "Site", options(data.sites))}
+              {f("policy_owner", "Outage responsibility", [
+                { id: "coexist", name: "Coexist with native NUT" },
+                { id: "native", name: "Native NUT only" },
+                { id: "rackpilot", name: "Controller orchestrates" },
+              ])}
+              {f("always_on", "Always on · protect from shutdown", "check")}
+            </div>
+            <div className="notice warn">
+              Existing upsmon rules remain independent. Verify native policy
+              locally. A powered-down telemetry source cannot restart itself.
+              Allow for the slowest guest and battery aging. Native shutdown or
+              battery exhaustion can still remove power.
+            </div>
+            <div className="fields">
+              {knobs.map(([k, l, min, max]) =>
+                p(k, l, "number", { min, max, required: true }),
+              )}
+            </div>
+            {p(
+              "outlet_cut",
+              "After the outage shutdown, cut this domain's cut-enabled outlets and switch them back on first when mains returns",
+              "check",
+            )}
+            {p(
+              "suppress_schedules",
+              "Suppress schedules during outages and stale data",
+              "check",
+            )}
+            {p(
+              "cancel_if_mains_returns",
+              "Cancel before the first request if mains returns",
+              "check",
+            )}
+            {p(
+              "stale_is_outage",
+              "Continue countdown after telemetry loss on sustained battery",
+              "check",
+            )}
+            {p(
+              "shed_low_priority",
+              "Shed lower priorities after debounce",
+              "check",
+            )}
+            {d.policy.shed_low_priority &&
+              p("shed_priority_below", "Shed priorities below", "number", {
+                min: 1,
+                required: true,
+              })}
+          </div>
+        </details>
         <div>
           <Action
             run={async () =>
@@ -896,7 +908,6 @@ export function Outlet({
               />
             </label>
           )}
-          {f("notes", "Wiring and AC return notes")}
         </div>
         {plug && (
           <p className={"notice " + (verified ? "good" : "warn")}>
@@ -941,12 +952,6 @@ export function Outlet({
               "number",
               { min: 0, max: 120 },
             )}
-            {f(
-              "standby_max_w",
-              "Also require the plug to draw at most this many watts (0 = off)",
-              "number",
-              { min: 0, max: 5000, step: 0.5 },
-            )}
           </div>
         )}
         <label>
@@ -984,6 +989,19 @@ export function Outlet({
             {issue && <div className="notice warn">{issue}</div>}
           </>
         )}
+        <details className="advanced">
+          <summary>Advanced</summary>
+          <div className="fields">
+            {plug &&
+              f(
+                "standby_max_w",
+                "Also require the plug to draw at most this many watts (0 = off)",
+                "number",
+                { min: 0, max: 5000, step: 0.5 },
+              )}
+            {f("notes", "Wiring and AC return notes")}
+          </div>
+        </details>
         <div className="row">
           <button className="primary">
             {plug && !bound ? "Save and connect" : "Save outlet"}

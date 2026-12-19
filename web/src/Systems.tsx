@@ -33,9 +33,10 @@ function MethodList({data,v,set,probes=false}:any){
  {m.type==='wol'&&<>{param('mac','MAC override')}{param('broadcast','Broadcast IP')}{param('port','UDP port')}{param('repeats','Packets')}{param('relay_agent','Relay agent ID')}</>}
  {m.type==='probe'&&<>{param('type','Protocol',checks)}{param('target','Host:port','text',{required:true})}{param('path','HTTP path')}{param('pin_sha256','Certificate SHA-256')}</>}
  {['redfish','pikvm_atx'].includes(m.type)&&<label>Short power button press{param(m.type==='redfish'?'allow_push_button':'allow_soft_off','Permission',[{id:'',name:'Disabled'},{id:'true',name:'Allow after testing'}])}</label>}
+ {m.type==='kemp'&&<label>REST API shutdown{param('allow_api_shutdown','Permission',[{id:'',name:'Guided manual step'},{id:'true',name:'Allow /access/shutdown after testing'}])}</label>}
  </div>
  <Choices label="Use for" items={roles[m.type]||['observe','shutdown','start']} values={m.roles} onChange={roles=>patch({...m,roles,commissioned:false})}/>
- {m.type==='kemp'&&<small>Kemp shutdown is a guided manual step.</small>}
+ {m.type==='kemp'&&m.params?.allow_api_shutdown!=='true'&&<small>Kemp shutdown is a guided manual step unless API shutdown is enabled after testing.</small>}
  {f('commissioned','Commissioned · I verified the target and tested the selected methods','check')}</>}
  </div>})}
  <div className="row"><select aria-label={probes?'Readiness protocol':'Method type'} value={type} onChange={e=>choose(e.target.value)}>{(probes?checks:methods).map(x=><option key={x}>{x}</option>)}</select><button type="button" onClick={()=>update([...items,probes?{type,timeout_sec:10}:{type,roles:type==='wol'||type==='arduino_relay'?['start']:type==='kemp'?['shutdown']:['observe'],params:type==='probe'?{type:'tcp'}:{}}])}><Plus/>Add {probes?'check':'method'}</button></div></fieldset>
@@ -49,29 +50,32 @@ function Editor({data,value,kind,done}:any){
  }}>
  <div className="between"><h2>{v.id?'Edit':'Add'} {kind}</h2><button type="button" onClick={done}>Cancel</button></div>
  <div className="fields">{f('name','Name','text',{required:true,maxLength:80})}
- {kind==='system'&&f('kind','Platform',kinds)}
- {['integration','system'].includes(kind)&&f('site_id','Site',options(data.sites))}
+ {kind==='system'&&<>{f('kind','Platform',kinds)}{f('host','Hostname or IP')}</>}
  {['site','group'].includes(kind)&&f('max_parallel','Parallel limit','number',{min:0,max:50})}
  {kind==='group'&&f('description','Description')}
- {kind==='site'&&<>{f('timezone','Timezone','text',{placeholder:data.settings['general.timezone']})}{f('tariff_id','Tariff',options(data.insights?.tariffs||[]))}{f('wol_broadcast','WoL broadcast IP')}{f('wol_relay_agent_id','WoL relay agent ID')}{f('colocation','Colocation','check')}</>}
+ {kind==='site'&&<>{f('timezone','Timezone','text',{placeholder:data.settings['general.timezone']})}{f('tariff_id','Tariff',options(data.insights?.tariffs||[]))}</>}
  </div>
+ {kind==='site'&&<details className="advanced"><summary>Advanced</summary><div className="fields">{f('wol_broadcast','WoL broadcast IP')}{f('wol_relay_agent_id','WoL relay agent ID')}{f('colocation','Colocation','check')}</div></details>}
  {kind==='integration'&&<>
  <p className="muted">Use a dedicated least-privilege identity. Enter HTTPS endpoints except for IPMI, which uses a hostname or IP address. For Proxmox use user@realm!token and the token secret. For TrueNAS use an API key.</p>
  <div className="fields">{f('type','Adapter',integrations,{disabled:!!v.id})}{f('endpoint','Endpoint','text',{required:true,disabled:!!v.has_secret})}{f('username','Username or token ID')}
- <label>{v.has_secret?'New credential to rotate (leave blank to keep)':'Credential'}<input type="password" autoComplete="new-password" value={secret} onChange={e=>update(e.target.value)}/></label>
- {v.type==='ipmi'?<>{params('cipher_suite','Cipher suite')}{params('guid_sha256','Optional SHA-256 of ipmitool mc guid output')}{params('privilege','Privilege',['','USER','OPERATOR','ADMINISTRATOR'])}</>:<>{tls('pin_sha256','Pinned certificate SHA-256')}{tls('server_name','TLS server name')}<label>Trusted CA (PEM)<textarea value={v.tls?.ca_pem||''} onChange={e=>set({...v,tls:{...v.tls,ca_pem:e.target.value}})}/></label></>}</div>
+ <label>{v.has_secret?'New credential to rotate (leave blank to keep)':'Credential'}<input type="password" autoComplete="new-password" value={secret} onChange={e=>update(e.target.value)}/></label></div>
+ <details className="advanced"><summary>Advanced</summary><div className="fields">{f('site_id','Site',options(data.sites))}
+ {v.type==='ipmi'?<>{params('cipher_suite','Cipher suite')}{params('guid_sha256','Optional SHA-256 of ipmitool mc guid output')}{params('privilege','Privilege',['','USER','OPERATOR','ADMINISTRATOR'])}</>:<>{tls('pin_sha256','Pinned certificate SHA-256')}{tls('server_name','TLS server name')}<label>Trusted CA (PEM)<textarea value={v.tls?.ca_pem||''} onChange={e=>set({...v,tls:{...v.tls,ca_pem:e.target.value}})}/></label></>}</div></details>
  </>}
  {kind==='system'&&<>
- <div className="fields">{f('host','Hostname or IP')}{f('os','Operating system')}{f('macs','MAC addresses','list')}{f('tags','Tags','list')}{f('domain_id','Power domain',options(data.domains))}{f('notes','Notes')}</div>
  {v.kind==='guest'&&<div className="fields">{f('parent_id','Parent node',options(data.systems.filter((x:any)=>x.kind==='proxmox_node')),{required:true})}{f('guest_type','Guest type',[{id:'',name:'Choose'},'qemu','lxc'],{required:true})}{f('vmid','VMID','number',{required:true,min:1})}</div>}
+ <MethodList data={data} v={v} set={set}/>
+ <details className="advanced"><summary>Advanced</summary><div className="stack">
+ <div className="fields">{f('site_id','Site',options(data.sites))}{f('domain_id','Power domain',options(data.domains))}{f('os','Operating system')}{f('macs','MAC addresses','list')}{f('tags','Tags','list')}{f('notes','Notes')}</div>
  <div className="grid"><Choices label="Groups" values={v.group_ids} items={data.groups} onChange={group_ids=>set({...v,group_ids})}/><Choices label="Physical feeds" values={v.outlet_ids} items={data.outlets} onChange={outlet_ids=>set({...v,outlet_ids})}/></div>
  <Choices label="Depends on · starts after these systems" values={v.depends_on} items={data.systems.filter((x:any)=>x.id!==v.id)} onChange={depends_on=>set({...v,depends_on})}/>
  <fieldset className="stack"><legend>Protection & maintenance</legend><small>Mark the controller, network path and NUT source as always on and part of the control plane.</small><div className="fields">{f('always_on','Always on','check')}{f('control_plane','Control plane','check')}{f('critical','Critical','check')}{f('maintenance','Maintenance hold','check')}{f('schedule_excluded','Exclude from schedules','check')}{f('paused_until','Pause until (browser time)','datetime-local')}</div></fieldset>
- <MethodList data={data} v={v} set={set}/>
  <MethodList data={data} v={v} set={set} probes/>
  <fieldset className="fields"><legend>Timing & recovery</legend>
  {f('shutdown_timeout_sec','Shutdown timeout (s)','number',{min:10,max:7200,required:true})}{f('start_timeout_sec','Startup timeout (s)','number',{min:10,max:7200,required:true})}{f('max_attempts','Attempts (1–5)','number',{min:1,max:5,required:true})}{f('priority','Priority · lower sheds first','number')}{f('start_stage','Startup stage','number',{min:0})}{f('start_delay_sec','Startup delay (s)','number',{min:0})}{f('restore_policy','Restore policy',['previous','always','never'])}</fieldset>
  <fieldset className="fields"><legend>Energy profile</legend>{f('watts_on','Running (W)','number',{min:0,max:20000,step:'any'})}{f('watts_standby','Standby (W)','number',{min:0,max:20000,step:'any'})}{f('watts_source','Source',['manual','estimate','measured','device'])}</fieldset>
+ </div></details>
  </>}
  <div className="between"><button className="primary">Save {kind}</button><Remove value={v} kind={kind} done={done}/></div></Form>
 }

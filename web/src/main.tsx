@@ -1,6 +1,6 @@
 import {createRoot} from 'react-dom/client'
 import {useEffect,useState,useCallback,useRef} from 'react'
-import {Timer,Plus,Moon,LayoutDashboard,Server,Boxes,PlugZap,CalendarClock,Activity,Bell,ChartNoAxesCombined,Settings,MonitorCog,ListChecks,Menu,X,LogOut,Layers3,ShieldCheck,RefreshCw,OctagonPause} from 'lucide-react'
+import {Timer,Plus,Moon,LayoutDashboard,Server,Boxes,PlugZap,CalendarClock,Activity,Bell,ChartNoAxesCombined,Settings,MonitorCog,ListChecks,Menu,X,LogOut,Layers3,ShieldCheck,RefreshCw,OctagonPause,ChevronDown} from 'lucide-react'
 import {api,notify,admin,operator,type Props} from './shared'
 import {Form,Action} from './ui'
 import TestRun from "./TestRun"
@@ -16,9 +16,14 @@ import Insights from './Insights'
 import './style.css'
 
 const pages:Record<string,[string,typeof Menu,boolean?]>={
- simple:['Night routine',Moon,true],add:['Add host',Plus,true],'test-run':['Test run',Timer,true],overview:['Overview',LayoutDashboard], systems:['Systems',Server],ups:['UPS & outlets',PlugZap,true],proxmox:['Proxmox',Boxes,true],agents:['Agents',MonitorCog,true],
- schedules:['Schedules',CalendarClock],activity:['Activity',Activity],energy:['Energy',ChartNoAxesCombined],notifications:['Notifications',Bell],
+ overview:['Overview',LayoutDashboard],simple:['Night routine',Moon,true],add:['Add host',Plus,true],'test-run':['Test run',Timer,true],
+ systems:['Systems',Server],schedules:['Schedules',CalendarClock],activity:['Activity',Activity],
+ ups:['UPS & outlets',PlugZap,true],proxmox:['Proxmox',Boxes,true],agents:['Agents',MonitorCog,true],
+ energy:['Energy',ChartNoAxesCombined],notifications:['Notifications',Bell],
  settings:['Settings',Settings,true],setup:['Setup guide',ListChecks,true]}
+const simplePages = ['simple','add','test-run','activity']
+const expertPrimary = ['overview','simple','add','test-run','systems','schedules','activity']
+const expertAdvanced = ['ups','proxmox','agents','energy','notifications','settings','setup']
 function Brand({name='RackPilot'}:{name?:string}){return <div className="brand"><span className="mark"><Layers3 size={22} strokeWidth={2.5}/></span>{name}</div>}
 function Login({setup,ready}:{setup:boolean,ready:(s:any)=>void}){
  const [credentials,set]=useState({username:'',password:'',token:''})
@@ -53,7 +58,7 @@ function Page(p:Props & {page:string}){
  }
 }
 function App(){
- const [session,ready]=useState<any>(),[data,set]=useState<any>(),[error,fail]=useState(''),[hash,route]=useState(location.hash),[menu,open]=useState(false),[pref,theme]=useState(localStorage.getItem('theme'))
+ const [session,ready]=useState<any>(),[data,set]=useState<any>(),[error,fail]=useState(''),[hash,route]=useState(location.hash),[menu,open]=useState(false),[pref,theme]=useState(localStorage.getItem('theme')),[view,setView]=useState<'simple'|'expert'>(()=>localStorage.getItem('view')==='expert'?'expert':'simple'),[advOpen,setAdvOpen]=useState(false)
  const name=data?.settings?.['general.display_name']||'RackPilot',mode=pref||data?.settings?.['ui.default_theme']||'system'
  const request=useRef(0)
  const refresh=useCallback(async()=>{
@@ -80,24 +85,42 @@ function App(){
  },[refresh,session])
  useEffect(()=>{const scheme=matchMedia('(prefers-color-scheme: dark)')
  const apply=()=>{document.documentElement.dataset.theme=mode==='system'?(scheme.matches?'dark':'light'):mode};apply();scheme.addEventListener('change',apply);return()=>scheme.removeEventListener('change',apply)},[mode])
- const key=hash.slice(1).split(/[/?]/)[0]|| (localStorage.getItem('view')==='expert'?'overview':'simple'),page=Object.hasOwn(pages,key)&&(!pages[key][2]||admin(data||{}))?key:'overview'
+ const key=hash.slice(1).split(/[/?]/)[0]|| (view==='expert'?'overview':'simple'),page=Object.hasOwn(pages,key)&&(!pages[key][2]||admin(data||{}))?key:'overview'
+ const simple=admin(data||{})&&simplePages.includes(page)&&view==='simple'
+ useEffect(()=>{
+  if(data && admin(data) && !simplePages.includes(page)){localStorage.setItem('view','expert');setView('expert')}
+  if(expertAdvanced.includes(page))setAdvOpen(true)
+ },[page,data?.user?.role])
  useEffect(()=>{document.title=pages[page][0]+' · '+name;document.getElementById('title')?.focus({preventScroll:true})},[page,name])
  if(session&&!session.user)return <Login setup={session.setup} ready={ready}/>
  if(!data)return <div className="auth stack"><Brand/>{error?<><p role="alert">{error}</p><button onClick={()=>location.reload()}>Reconnect</button></>:'Connecting to controller…'}</div>
  const armed=data.settings['automation.armed']
- const simple=page==='simple'||page==='add'||page==='test-run'
- const switchView=(simple:boolean)=>{localStorage.setItem('view',simple?'simple':'expert');location.hash=simple?'simple':'overview';open(false)}
+ const switchView=(toSimple:boolean)=>{const next=toSimple?'simple':'expert';localStorage.setItem('view',next);setView(next);location.hash=toSimple?'simple':'overview';open(false)}
+ const navLink=(id:string)=>{const [label,Icon,restricted]=pages[id];if(restricted&&!admin(data))return null;return <a key={id} href={'#'+id} onClick={()=>open(false)} aria-current={id===page?'page':undefined}><Icon/>{label}</a>}
+ const advLinks=expertAdvanced.map(navLink).filter(Boolean)
  return <>
  {menu&&<div className="shade" onClick={()=>open(false)}/>}
  <aside className={menu?'open':''}><Brand name={name}/><button className="mobileClose" onClick={()=>open(false)}>Close menu</button>
- <nav>{Object.entries(pages).filter(([id])=>simple?['simple','add','test-run','activity'].includes(id):id!=='simple').map(([id,[label,Icon,restricted]])=>restricted&&!admin(data)?null:<div key={id}>{!simple&&['overview','schedules','settings'].includes(id)&&<div className="eyebrow">{{overview:'Infrastructure',schedules:'Operations',settings:'Controller'}[id]}</div>}<a href={'#'+id} onClick={()=>open(false)} aria-current={id===page?'page':undefined}><Icon/>{label}</a></div>)}</nav>
+ <nav>
+  {simple
+   ? simplePages.map(navLink)
+   : <>
+      {expertPrimary.map(navLink)}
+      {advLinks.length>0&&<div className="navGroup">
+       <button type="button" className="navToggle" aria-expanded={advOpen} onClick={()=>setAdvOpen(v=>!v)}>
+        <span>Advanced</span><ChevronDown size={15} className={advOpen?'open':''}/>
+       </button>
+       {advOpen&&<div className="navSub">{advLinks}</div>}
+      </div>}
+     </>}
+ </nav>
  <div className="account between"><div><strong>{data.user.username}</strong><br/><small>{data.user.role} · {data.version}</small></div>{!data.demo&&<Action run={async()=>{await api('logout',{});location.reload()}}><LogOut aria-label="Sign out"/></Action>}</div></aside>
  <main><header className="topbar between"><div className="row"><button className="mobile small" aria-label="Open menu" onClick={()=>open(true)}><Menu/></button>
  <span className={'badge '+(armed?'warn':'good')}><ShieldCheck size={14}/>{armed?'Automation armed':'Monitor mode'}</span>
  {data.demo&&<span className="badge warn">Demo<span className="wide"> · simulated</span></span>}</div>
  {admin(data)&&<div className="viewTabs" role="group" aria-label="View"><button aria-pressed={simple} onClick={()=>switchView(true)}>Simple</button><button aria-pressed={!simple} onClick={()=>switchView(false)}>Expert</button></div>}
  <div className="row"><span className="muted wide">{data.settings['general.timezone']}</span><select aria-label="Theme" value={mode} onChange={e=>{localStorage.setItem('theme',e.target.value);theme(e.target.value)}}><option value="system">System</option><option value="dark">Dark</option><option value="light">Light</option></select><button className="small" aria-label="Refresh" onClick={refresh}><RefreshCw/></button></div></header>
- <div className="content stack"><div className="between"><h1 id="title" tabIndex={-1}>{pages[page][0]}</h1>
+ <div className={'content stack'+(simple||page==='test-run'||page==='add'?' compact':'')}><div className="between"><h1 id="title" tabIndex={-1}>{pages[page][0]}</h1>
  {operator(data)&&<Action question="Disarm automation and stop new actions? Commands already sent cannot be undone." run={async()=>{await api('emergency',{});refresh();notify('Emergency stop requested')}} className="small danger"><OctagonPause/>Emergency stop</Action>}</div>
  {error&&<div role="alert" className="notice bad">Refresh failed. Displaying previous data. {error}</div>}
  <Page key={page} page={page} data={data} refresh={refresh}/></div></main></>

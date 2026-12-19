@@ -56,6 +56,18 @@ aside{position:fixed;inset:0 auto 0 0;width:228px;background:var(--rail);color:#
 nav{flex:1}nav a{display:flex;align-items:center;gap:12px;padding:11px 13px;margin:3px 0;border-radius:8px;color:#bdccda;font-weight:510;font-size:.97rem}
 nav a:hover{background:#ffffff0b;text-decoration:none;color:white}nav a[aria-current]{background:#1b3d41;color:#6ee8cc}
 nav .eyebrow{color:#8da2b5;font-size:.7rem;padding:15px 13px 6px}
+.navGroup{margin-top:14px;padding-top:10px;border-top:1px solid #ffffff1a}
+.navToggle{width:100%;justify-content:space-between;background:transparent;border:0;box-shadow:none;color:#8da2b5;font-size:.78rem;font-weight:700;text-transform:uppercase;letter-spacing:.08em;padding:8px 13px;min-height:34px;border-radius:8px}
+.navToggle:hover{background:#ffffff0b;color:#f5fbff}
+.navToggle svg{transition:transform .16s ease}
+.navToggle svg.open{transform:rotate(180deg)}
+.navSub{margin-top:4px}
+details.advanced{border:1px solid var(--line);border-radius:10px;padding:12px 15px;background:var(--bg)}
+details.advanced>summary{display:flex;align-items:center;justify-content:space-between;list-style:none;color:var(--muted);font-size:.92rem}
+details.advanced>summary::-webkit-details-marker{display:none}
+details.advanced>summary::after{content:"▸";font-size:.85rem;transition:transform .16s ease}
+details.advanced[open]>summary::after{transform:rotate(90deg)}
+details.advanced[open]>summary{color:var(--text);padding-bottom:10px;border-bottom:1px solid var(--line)}
 .account{border-top:1px solid #ffffff22;padding:17px 8px 0;font-size:.92rem}.account small{color:#abc0d4}
 .account button,.mobileClose{color:white;background:transparent;border-color:#ffffff22}
 main{margin-left:228px}
@@ -98,7 +110,10 @@ dialog::backdrop{background:#091a2cb0}
 .viewTabs{display:inline-flex;gap:3px;padding:3px;background:var(--bg);border-radius:10px;border:1px solid var(--line)}
 .viewTabs button{background:none;border:0;box-shadow:none;padding:4px 14px;min-height:30px;color:var(--muted)}
 .viewTabs [aria-pressed=true]{background:var(--panel);box-shadow:0 1px 3px #0002;color:var(--accent)}
-.simpleWidth{width:100%;max-width:920px;justify-self:center}
+.content.compact{margin-inline:0;max-width:1080px}
+.simpleWidth{width:100%}
+.simpleWidth ol{margin:0;padding-inline-start:1.5rem}
+.simpleWidth li+li{margin-top:6px}
 .timePair{background:var(--bg);padding:16px}
 .timePair input{font-size:1.5rem;font-weight:630}
 .simpleWidth h2,.simpleWidth h3{margin:0}
