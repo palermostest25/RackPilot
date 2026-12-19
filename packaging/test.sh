@@ -5,6 +5,17 @@ if packaging/compose.sh --image 'invalid"image' 2>/dev/null; then exit 1; fi
 if packaging/install.sh invalid 2>/dev/null; then exit 1; fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+# Updater status mapping: success, installed-but-writable root, failure.
+(
+  # shellcheck source=packaging/update.sh
+  source packaging/update.sh
+  state=$work tag=v9.9.9
+  report_install 0 >/dev/null && grep -qx 'v9.9.9 ok installed' "$work/status"
+  if report_install 3 >/dev/null; then exit 1; fi
+  grep -q '^v9.9.9 ok installed, but the read-only root' "$work/status"
+  if report_install 1 >/dev/null; then exit 1; fi
+  grep -q '^v9.9.9 failed installer upgrade failed' "$work/status"
+)
 CGO_ENABLED=0 go build -o "$work/rackpilot" ./cmd/controller
 "$work/rackpilot" -self-test
 "$work/rackpilot" -data "$work/data" -init

@@ -226,14 +226,19 @@ cleanup() {
     fresh) systemctl disable --now rackpilot.service; echo 'Incomplete installation retained for diagnosis.' >&2 ;;
   esac
   if $restore_ro; then
-    # PiKVM may still have transient writers just after service startup.
-    for delay in 0 2 4 8; do
+    # PiKVM may still have transient writers just after service startup
+    # (journald, kvmd, keyring sync). Keep trying for about two minutes.
+    for delay in 0 2 4 8 15 30 60; do
       sleep "$delay"
       sync
       if command -v ro >/dev/null; then ro; else mount -o remount,ro /; fi
       root_ro && break
     done
-    if ! root_ro; then echo 'URGENT: could not restore read-only root. Inspect open files and run ro.' >&2; rc=1; fi
+    if ! root_ro; then
+      echo 'URGENT: could not restore read-only root. Inspect open files and run ro.' >&2
+      # Exit 3: the install itself succeeded; only the read-only root is pending.
+      if ((rc == 0)); then rc=3; else rc=1; fi
+    fi
   fi
   exit "$rc"
 }

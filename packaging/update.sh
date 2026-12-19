@@ -10,14 +10,28 @@ repo=https://github.com/palermostest25/RackPilot/releases/download
 request=/run/rackpilot/update-request
 state=/run/rackpilot-updater
 
+tag=''
+status() { echo "$tag $1 ${2:-}" >"$state/status.new"; mv -f "$state/status.new" "$state/status"; echo "RackPilot update $tag: $1 ${2:-}"; }
+# report_install maps the installer's exit code to the status the UI shows.
+# Exit 3 means the new version is running and only the read-only root of a
+# PiKVM could not be restored.
+report_install() {
+  case $1 in
+    0) status ok 'installed' ;;
+    3) status ok 'installed, but the read-only root could not be restored. Run ro on the PiKVM'
+      return 1 ;;
+    *) status failed 'installer upgrade failed, previous version kept (journalctl -u rackpilot-update)'
+      return 1 ;;
+  esac
+}
+
 main() {
   install -d -m 0755 "$state"
   [[ -f $request ]] || exit 0
-  local tag arch tmp bundle
+  local arch tmp bundle
   tag=$(head -c 32 "$request" | tr -d '\r\n')
   # Consume the request first so a failure can never loop.
   rm -f "$request"
-  status() { echo "$tag $1 ${2:-}" >"$state/status.new"; mv -f "$state/status.new" "$state/status"; echo "RackPilot update $tag: $1 ${2:-}"; }
   if [[ ! $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     tag=invalid
     status failed 'invalid release tag requested'
@@ -45,12 +59,9 @@ main() {
   mkdir "$tmp/bundle"
   tar -C "$tmp/bundle" -xzf "$tmp/$bundle"
   status running 'installing'
-  if "$tmp/bundle/install.sh" upgrade --yes; then
-    status ok 'installed'
-  else
-    status failed 'installer upgrade failed, previous version kept (journalctl -u rackpilot-update)'
-    exit 1
-  fi
+  local rc=0
+  "$tmp/bundle/install.sh" upgrade --yes || rc=$?
+  report_install "$rc"
 }
 
-main "$@"
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then main "$@"; fi
