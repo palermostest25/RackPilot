@@ -108,7 +108,8 @@ var Defs = []Def{
 	{Key: "energy.default_tariff", Section: "Energy", Label: "Default tariff", Help: "Tariff used by sites without their own.", Type: String, Default: "", Expert: true},
 
 	{Key: "ui.default_theme", Section: "Interface", Label: "Default theme", Help: "Theme for new sessions; each browser can override it.", Type: Enum, Default: "system", Options: []string{"system", "light", "dark"}},
-	{Key: "updates.check", Section: "Interface", Label: "Check for updates", Help: "Opt-in: once a day ask GitHub for the latest release tag. No data about your installation is sent. Updates are never installed automatically.", Type: Bool, Default: false},
+	{Key: "updates.check", Section: "Interface", Label: "Check for updates", Help: "Once a day ask GitHub for the latest release tag. No data about your installation is sent.", Type: Bool, Default: true},
+	{Key: "updates.auto", Section: "Interface", Label: "Install updates automatically", Help: "When a newer release is out and no job is active, install it with the installer's upgrade: cold data snapshot, readiness check and automatic rollback. A release that fails is not retried automatically. Linux and PiKVM installs only.", Type: Bool, Default: true},
 }
 
 var byKey = func() map[string]*Def {

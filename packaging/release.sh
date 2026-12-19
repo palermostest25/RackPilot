@@ -24,7 +24,7 @@ for arch in amd64 arm64 armv7; do
   goarch=${arch/armv7/arm}
   build linux "$goarch" "$root/rackpilot" controller
   build linux "$goarch" "$root/rackpilot-nut-helper" nut-helper
-  cp -r "$tmp/agents" packaging/{install,uninstall,compose}.sh "$root/"
+  cp -r "$tmp/agents" packaging/{install,uninstall,update,compose}.sh "$root/"
   for file in LICENSE THIRD_PARTY_NOTICES.md; do
     if [[ -f $file ]]; then cp "$file" "$root/"; fi
   done

@@ -313,9 +313,43 @@ WantedBy=multi-user.target
 UNIT
   chmod 0644 "$unit"
 }
+# Root updater: the unprivileged service only writes a release tag to its
+# runtime directory; this path unit installs it with the upgrade below.
+install_updater() {
+  [[ -f update.sh ]] || return 0
+  install -m 0755 update.sh "$base/update.sh"
+  cat >/etc/systemd/system/rackpilot-update.service <<UNIT
+[Unit]
+Description=RackPilot updater
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=$base/update.sh
+TimeoutStartSec=20min
+UNIT
+  cat >/etc/systemd/system/rackpilot-update.path <<UNIT
+[Unit]
+Description=RackPilot update requests
+
+[Path]
+PathExists=/run/rackpilot/update-request
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  chmod 0644 /etc/systemd/system/rackpilot-update.service /etc/systemd/system/rackpilot-update.path
+  systemctl daemon-reload
+  systemctl enable rackpilot-update.path
+  # Never restart the path unit from inside an update: that would start a
+  # second updater while this one is still running.
+  systemctl is-active --quiet rackpilot-update.path || systemctl start rackpilot-update.path
+}
 case $action in
   uninstall)
     systemctl disable --now rackpilot.service
+    systemctl disable --now rackpilot-update.path 2>/dev/null || true
+    rm -f /etc/systemd/system/rackpilot-update.path /etc/systemd/system/rackpilot-update.service
     rm "$unit"
     systemctl daemon-reload
     rm -rf "$base/releases" "$base/current"
@@ -364,6 +398,7 @@ if [[ $action == upgrade ]]; then
   recover=rollback
   start
   recover=none
+  install_updater || echo 'Updated, but the automatic updater could not be installed.' >&2
   echo "Updated. Cold snapshot at $base/backup.tar."
   exit
 fi
@@ -386,4 +421,5 @@ recover=fresh
 systemctl enable rackpilot.service
 start
 recover=none
+install_updater || echo 'Installed, but the automatic updater could not be set up.' >&2
 echo "Open $origin through a trusted connection. First-run token at $data/setup-token."

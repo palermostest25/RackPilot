@@ -114,7 +114,7 @@ function App(){
       </div>}
      </>}
  </nav>
- <div className="account between"><div><strong>{data.user.username}</strong><br/><small>{data.user.role} · {data.version}</small></div>{!data.demo&&<Action run={async()=>{await api('logout',{});location.reload()}}><LogOut aria-label="Sign out"/></Action>}</div></aside>
+ <div className="account between"><div><strong>{data.user.username}</strong><br/><small>{data.user.role} · {data.version}{data.update?.available&&<> · <a href="#settings/Diagnostics">update available</a></>}</small></div>{!data.demo&&<Action run={async()=>{await api('logout',{});location.reload()}}><LogOut aria-label="Sign out"/></Action>}</div></aside>
  <main><header className="topbar between"><div className="row"><button className="mobile small" aria-label="Open menu" onClick={()=>open(true)}><Menu/></button>
  <span className={'badge '+(armed?'warn':'good')}><ShieldCheck size={14}/>{armed?'Automation armed':'Monitor mode'}</span>
  {data.demo&&<span className="badge warn">Demo<span className="wide"> · simulated</span></span>}</div>

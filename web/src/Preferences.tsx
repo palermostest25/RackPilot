@@ -53,12 +53,24 @@ function Backups({refresh}:Props){
  <div><Action disabled={!config} run={async()=>show({config,...await api('import',{config:JSON.parse(config),apply:false})})}>Preview import</Action></div>
  {preview&&preview.config===config&&<><pre>{(preview.changes||[]).join('\n')||'No changes'}</pre><Action disabled={!preview.changes?.length} className="primary" question="Apply these configuration changes?" run={async()=>{await api('import',{config:JSON.parse(config),apply:true});show(null);edit('');refresh();notify('Configuration imported')}}>Apply import</Action></>}</section></div>
 }
+function Updates({data,refresh}:Props){
+ const u=data.update||{},admin=['owner','admin'].includes(data.user.role)
+ const last=u.last_state?`Last update ${u.last_tag}: ${u.last_state}${u.last_message?' · '+u.last_message:''}`:''
+ return <section className="card stack"><h2>Updates</h2>
+ <p>Running {u.version||data.version}{u.latest?` · latest release ${u.latest}`:''}{u.available?' · update available':u.latest?' · up to date':''}</p>
+ {u.requested&&<p>Update to {u.latest} requested. RackPilot restarts by itself when it is installed.</p>}
+ {last&&<small>{last}</small>}
+ {!u.updater&&<small>Automatic install needs the Linux/PiKVM installer. With Docker, pull the new image.</small>}
+ {admin&&<div className="row"><Action run={async()=>{await api('update',{action:'check'});refresh();notify('Checked for updates')}}>Check now</Action>
+ {u.updater&&u.available&&!u.requested&&<Action question={`Update to ${u.latest}? RackPilot restarts for about a minute. It takes a data snapshot first and rolls back by itself if the new version does not start.`} run={async()=>{await api('update',{action:'install'});refresh();notify('Update requested')}}>Update now</Action>}</div>}
+ <small>Automatic installs: {u.auto?'on':'off'} (Settings · Interface).</small></section>
+}
 export default function Preferences(p:Props){
  const owner=p.data.user.role==='owner'
  const tabs=['Preferences',...owner?['Users','Backups']:[],'Diagnostics']
  const [tab,change]=useState(tabs.includes(location.hash.split('/')[1])?location.hash.split('/')[1]:tabs[0]),[report,set]=useState<any>()
  return <div className="stack"><div className="row">{tabs.map(t=><button key={t} aria-pressed={t===tab} className={t===tab?'primary':''} onClick={()=>change(t)}>{t}</button>)}<a className="button" href="#systems/integration">Integrations</a></div>
- {tab==='Preferences'?<SettingsForm {...p}/>:tab==='Users'?<Users {...p}/>:tab==='Backups'?<Backups {...p}/>:<section className="card stack"><h2>Controller · {p.data.version}</h2><p>Before upgrading, verify the release checksum, download and validate a backup, then stop only the controller. Keep the previous binary and matching data snapshot for rollback.</p><div className="row"><Action run={async()=>set(await api('diagnostics'))}>Run diagnostics</Action>{report&&<button onClick={()=>download('diagnostics.json',report)}>Download report</button>}</div>{report&&<pre>{JSON.stringify(report,null,2)}</pre>}</section>}</div>
+ {tab==='Preferences'?<SettingsForm {...p}/>:tab==='Users'?<Users {...p}/>:tab==='Backups'?<Backups {...p}/>:<div className="stack"><Updates {...p}/><section className="card stack"><h2>Controller · {p.data.version}</h2><div className="row"><Action run={async()=>set(await api('diagnostics'))}>Run diagnostics</Action>{report&&<button onClick={()=>download('diagnostics.json',report)}>Download report</button>}</div>{report&&<pre>{JSON.stringify(report,null,2)}</pre>}</section></div>}</div>
 }
 export function Setup(p:Props){
  const steps=[

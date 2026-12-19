@@ -198,6 +198,7 @@ func (a *App) state(ctx context.Context, u user) (object, error) {
 	o["enrollment_url"] = a.enrollmentURL()
 	o["settings"] = a.cfg.All()
 	o["latest"] = a.latest.Load()
+	o["update"] = a.updateInfo()
 	for _, k := range []string{"site", "system", "integration", "domain", "outlet", "group"} {
 		rows, e := store.List[json.RawMessage](ctx, a.st, k)
 		if e != nil {
@@ -294,6 +295,8 @@ func (a *App) mutate(r *http.Request, p string, u user) (any, error) {
 	a.changes.Lock()
 	defer a.changes.Unlock()
 	switch p {
+	case "update":
+		return a.update(r, u)
 	case "user":
 		return nil, a.account(r, u)
 	case "test-run":

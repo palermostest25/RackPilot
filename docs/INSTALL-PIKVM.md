@@ -144,6 +144,8 @@ sudo ./uninstall.sh            # removes service and program, keeps /mnt/rackpil
 
 An upgrade that fails its readiness check rolls back automatically. After any rollback, review pending jobs before rearming.
 
+From v0.4.3 the installer also sets up `rackpilot-update.path`. RackPilot then updates itself: **Settings → Diagnostics → Update now**, or automatically once a day when no job is active (**Install updates automatically**, on by default). The root updater downloads the release from GitHub, checks `SHA256SUMS` and runs the same `install.sh upgrade`. A release that fails to install is not retried automatically.
+
 ## Recovery
 
 | Symptom | Action |

@@ -45,6 +45,7 @@ Hardware status refers to end-to-end power operations. A read-only connection ch
 | `rw` → install → `ro`, restore original state, report failure | `install.sh` (`root_ro`, maintenance trap) | VM test (read-only root at boot) | tested in VM; **hw** on PiKVM |
 | Data on a UUID-mounted dedicated drive; fail closed when missing | `install.sh write_unit`, `store.Open` marker check | `TestOpenFailsClosed`, VM `missing-mount` | tested |
 | Hardened systemd unit, restart with backoff, start at boot | `install.sh write_unit` | VM `after-reboot`, `crash` | tested |
+| Self-update: Update now and daily automatic install while idle, via a root path unit; checksum-verified; same upgrade with snapshot and rollback; failed release not retried | `internal/server/update.go`, `packaging/update.sh`, `install.sh install_updater` | `update_test.go`; updater smoke-tested against a real release | partly tested, **hw** |
 | Upgrade with backup, rollback, reconfigure listener and origin, uninstall that keeps data | `install.sh`, `uninstall.sh` | VM `upgrade`, `uninstall`; `packaging/test.sh` | tested |
 | Docker (non-root, read-only root, volume, no socket, no healthcheck) | `Dockerfile`, `packaging/compose.sh` | `packaging/test-docker.sh` in CI | tested |
 | Docker on PiKVM | — | — | unsupported: the native binary is recommended. Documented as not recommended |

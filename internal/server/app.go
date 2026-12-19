@@ -171,9 +171,12 @@ func (a *App) maintenance(ctx context.Context) {
 				a.audit("backup.failed", "controller", "Local snapshot failed. Check free space and permissions.")
 			}
 		}
-		if a.cfg.Bool("updates.check") && time.Since(checked) > 24*time.Hour {
+		if (a.cfg.Bool("updates.check") || a.cfg.Bool("updates.auto")) && time.Since(checked) > 24*time.Hour {
 			checked = now
 			a.checkUpdate(ctx)
+		}
+		if a.cfg.Bool("updates.auto") {
+			a.autoUpdate(ctx)
 		}
 		select {
 		case <-ctx.Done():
@@ -182,8 +185,14 @@ func (a *App) maintenance(ctx context.Context) {
 		}
 	}
 }
+// latestURL is the release feed; tests blank it so they never reach GitHub.
+var latestURL = "https://api.github.com/repos/palermostest25/RackPilot/releases/latest"
+
 func (a *App) checkUpdate(ctx context.Context) {
-	req, _ := http.NewRequestWithContext(ctx, "GET", "https://api.github.com/repos/palermostest25/RackPilot/releases/latest", nil)
+	if latestURL == "" {
+		return
+	}
+	req, _ := http.NewRequestWithContext(ctx, "GET", latestURL, nil)
 	res, err := (&http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}).Do(req)
 	if err != nil {
 		return
