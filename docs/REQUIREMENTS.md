@@ -13,7 +13,7 @@ Hardware status refers to end-to-end power operations. A read-only connection ch
 
 | Requirement | Code | Tests | Status |
 |---|---|---|---|
-| Simple and Expert navigation with collapsible Advanced section and form dropdowns, shared menu persistence, paired test results and guided host setup | `web/src/main.tsx`, `web/src/Simple.tsx`, `web/src/Fleet.tsx`, `web/src/Systems.tsx`, `web/src/Schedules.tsx`, `web/src/Power.tsx`, `web/src/Preferences.tsx` | desktop and mobile Playwright | tested |
+| Simple and Expert navigation with top-level Power outage and Phone app screens, collapsible Advanced section and form dropdowns, shared menu persistence, paired test results and guided host setup | `web/src/main.tsx`, `web/src/Simple.tsx`, `web/src/Outage.tsx`, `web/src/Phones.tsx`, `web/src/Fleet.tsx`, `web/src/Systems.tsx`, `web/src/Schedules.tsx`, `web/src/Power.tsx`, `web/src/Preferences.tsx` | desktop and mobile Playwright | tested |
 | Review before atomic schedule, plug, optional outage and master activation | `internal/server/routine.go` | `TestSimpleRoutine`, Playwright | simulated |
 | Agent installer using direct HTTPS with a self-signed controller | `internal/fleet/install.go`, `cmd/agent` | `TestSelfSignedInstaller` | tested on Linux with a TLS fixture, **hw** |
 | Ordered physical server and storage shutdown on a shared plug | `internal/engine/executor.go`, `guards.go` | `TestStorageShutdownOnSharedStrip`, `TestGraceRequiresAcknowledgedPhysicalShutdown` | simulated, **hw** |

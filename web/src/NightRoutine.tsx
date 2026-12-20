@@ -198,7 +198,7 @@ export function DirectRoutine({ data, rule, refresh }: Props & { rule: any }) {
         )}
         {domains.map((d: any) => (
           <div className="between" key={d.id}>
-            <span>{d.name} · outage protection</span>
+            <a href="#outage">{d.name} · outage protection</a>
             <span className="badge">
               {data.settings["automation.armed"] && d.outage_armed
                 ? "Armed"

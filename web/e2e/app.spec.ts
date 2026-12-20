@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 
 const pages: [string, string][] = [
   ["overview", "Overview"],
+  ["outage", "Power outage"],
   ["phones", "Phone app"],
   ["systems", "Systems"],
   ["ups", "UPS & outlets"],
@@ -206,7 +207,7 @@ test("shared pages keep the selected menu and align test results with the title"
  await page.getByRole("link",{name:"View details"}).click()
  await expect(page.locator("h1")).toHaveText("Activity")
  await page.reload()
- await expect(page.locator("nav a")).toHaveCount(5)
+ await expect(page.locator("nav a")).toHaveCount(6)
  await expect(page.getByRole("button",{name:"Simple",exact:true})).toHaveAttribute("aria-pressed","true")
  await page.getByRole("button",{name:"Expert",exact:true}).click()
  await expect(page.locator("h1")).toHaveText("Overview")
@@ -215,7 +216,7 @@ test("shared pages keep the selected menu and align test results with the title"
  await page.locator("nav").getByRole("button",{name:"Advanced",exact:true}).click()
  await expect(page.locator("nav a[href='#ups']")).toHaveCount(1)
  if(test.info().project.name==="phone")await page.getByRole("button",{name:"Close menu"}).click()
- for(const title of ["Night routine","Test run","Activity","Add host","Phone app"]){
+ for(const title of ["Night routine","Power outage","Test run","Activity","Add host","Phone app"]){
    await go(title)
    await expect(page.locator("nav a[href='#systems']")).toHaveCount(1)
    await expect(page.getByRole("button",{name:"Expert",exact:true})).toHaveAttribute("aria-pressed","true")
@@ -347,5 +348,31 @@ test("phone app screen offers tap-to-pair and notification routing",async({page}
  await expect(page.getByRole("button",{name:"Save notifications"})).toBeDisabled()
  await expect(page.getByLabel("Before shutdown")).toHaveValue("ntfy")
  expect(savedSettings).toEqual({"notify.route_warning":"ntfy"})
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width)
+})
+
+test("power outage settings are accessible in Simple view and save cleanly",async({page})=>{
+ let saved:any
+ await page.route("**/api/v1/state",async route=>{
+  const response=await route.fetch()
+  const data=await response.json()
+  if(saved?.value)data.domains=data.domains.map((d:any)=>d.id===saved.value.id?saved.value:d)
+  await route.fulfill({response,json:data})
+ })
+ await page.route("**/api/v1/save",async route=>{
+  saved=route.request().postDataJSON()
+  await route.fulfill({json:saved.value})
+ })
+ await page.goto("/#outage")
+ await expect(page.locator("h1")).toHaveText("Power outage")
+ await page.getByRole("button",{name:"Simulate outage"}).click()
+ await expect(page.getByLabel("Outage simulation")).toBeVisible()
+ await page.getByLabel("Wait for steady mains (min)").fill("8")
+ await page.getByLabel("Wait until battery reaches (%)").fill("65")
+ await page.getByRole("button",{name:"Save outage settings"}).click()
+ await expect(page.getByRole("button",{name:"Save outage settings"})).toBeDisabled()
+ expect(saved?.kind).toBe("domain")
+ expect(saved?.value?.policy?.recovery_stable_sec).toBe(480)
+ expect(saved?.value?.policy?.min_recharge_pct).toBe(65)
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width)
 })
