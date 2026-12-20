@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Restore
@@ -127,6 +128,7 @@ fun HomeScreen(model: Model, ui: UiState) {
     val snack = remember { SnackbarHostState() }
     var settings by rememberSaveable { mutableStateOf(false) }
     var scheduleSheet by rememberSaveable { mutableStateOf(false) }
+    var outageSheet by rememberSaveable { mutableStateOf(false) }
     var timeSheet by rememberSaveable { mutableStateOf(false) }
     var wakeSheet by rememberSaveable { mutableStateOf(false) }
     var confirmSkip by rememberSaveable { mutableStateOf(false) }
@@ -188,6 +190,9 @@ fun HomeScreen(model: Model, ui: UiState) {
                     if (status.routine.id.isNotBlank()) {
                         ScheduleTile(status.routine, enabled = ui.busy == null) { scheduleSheet = true }
                     }
+                    status.outage?.takeIf { it.id.isNotBlank() }?.let { outage ->
+                        OutageTile(outage, masterArmed = status.armed, enabled = ui.busy == null) { outageSheet = true }
+                    }
                     LastRun(status)
                     if (ui.error != null) ErrorNote(ui.error)
                 }
@@ -228,6 +233,11 @@ fun HomeScreen(model: Model, ui: UiState) {
     }
     if (scheduleSheet && status != null && status.routine.id.isNotBlank()) {
         ScheduleSheet(model, ui, status.routine, onDismiss = { scheduleSheet = false })
+    }
+    if (outageSheet && status != null) {
+        status.outage?.takeIf { it.id.isNotBlank() }?.let { outage ->
+            OutageSheet(model, ui, outage, onDismiss = { outageSheet = false })
+        }
     }
     if (confirmSkip && hero is Hero.Scheduled) {
         AlertDialog(
@@ -500,6 +510,33 @@ private fun ScheduleTile(routine: io.github.palermostest25.rackpilot.Routine, en
                 )
                 Text(
                     routine.daysSummary() + if (routine.warningMin > 0) " · ${routine.warningMin} min warning" else "",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Icon(Icons.Rounded.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun OutageTile(outage: io.github.palermostest25.rackpilot.OutageConfig, masterArmed: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    val live = outage.armed && masterArmed
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).clickable(enabled = enabled, onClick = onClick),
+    ) {
+        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Rounded.Shield, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                    Text("Power outage", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(if (live) "Armed" else "Off", style = MaterialTheme.typography.labelSmall, color = if (live) Good else Warn)
+                }
+                Text(outage.summary(), style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "Wait ${outage.graceMin} min on battery" + if (outage.recoveryMode == "remain_off") "" else " · ${outage.recoveryStableMin} min steady mains",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

@@ -55,6 +55,7 @@ fun SettingsSheet(model: Model, ui: UiState, onDismiss: () -> Unit) {
     var lead by remember { mutableIntStateOf(model.lead) }
     var confirm by remember { mutableStateOf(false) }
     var showSchedule by remember { mutableStateOf(false) }
+    var showOutage by remember { mutableStateOf(false) }
     var notifOk by remember {
         mutableStateOf(Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
     }
@@ -63,14 +64,22 @@ fun SettingsSheet(model: Model, ui: UiState, onDismiss: () -> Unit) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp).navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Text("Settings", style = MaterialTheme.typography.titleLarge)
             val routine = ui.status?.routine
-            if (routine != null && routine.id.isNotBlank()) {
+            val outage = ui.status?.outage?.takeIf { it.id.isNotBlank() }
+            if ((routine != null && routine.id.isNotBlank()) || outage != null) {
                 Text("Routine", style = MaterialTheme.typography.titleSmall)
-                OutlinedButton(onClick = { showSchedule = true }, modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        "Permanent schedule · " +
-                            (if (routine.startEnabled) "${routine.shutdownAt}–${routine.startAt}" else routine.shutdownAt) +
-                            " (${routine.daysSummary()})",
-                    )
+                if (routine != null && routine.id.isNotBlank()) {
+                    OutlinedButton(onClick = { showSchedule = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            "Permanent schedule · " +
+                                (if (routine.startEnabled) "${routine.shutdownAt}–${routine.startAt}" else routine.shutdownAt) +
+                                " (${routine.daysSummary()})",
+                        )
+                    }
+                }
+                if (outage != null) {
+                    OutlinedButton(onClick = { showOutage = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Power outage · ${outage.summary()}")
+                    }
                 }
             }
             Text("Routed to this app", style = MaterialTheme.typography.titleSmall)
@@ -125,6 +134,11 @@ fun SettingsSheet(model: Model, ui: UiState, onDismiss: () -> Unit) {
     if (showSchedule) {
         ui.status?.routine?.takeIf { it.id.isNotBlank() }?.let { routine ->
             ScheduleSheet(model, ui, routine, onDismiss = { showSchedule = false })
+        }
+    }
+    if (showOutage) {
+        ui.status?.outage?.takeIf { it.id.isNotBlank() }?.let { outage ->
+            OutageSheet(model, ui, outage, onDismiss = { showOutage = false })
         }
     }
     if (confirm) {

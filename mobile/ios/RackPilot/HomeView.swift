@@ -5,6 +5,7 @@ struct HomeView: View {
     @State private var showTime = false
     @State private var showWake = false
     @State private var showSchedule = false
+    @State private var showOutage = false
     @State private var showSettings = false
     @State private var confirmSkip = false
 
@@ -40,6 +41,11 @@ struct HomeView: View {
             .sheet(isPresented: $showSchedule) {
                 if let s = model.status, let r = s.routine, !r.id.isEmpty {
                     ScheduleSheet(routine: r, zone: s.zone).environmentObject(model)
+                }
+            }
+            .sheet(isPresented: $showOutage) {
+                if let s = model.status, let o = s.outage, !o.id.isEmpty {
+                    OutageSheet(initial: o, masterArmed: s.armed ?? false).environmentObject(model)
                 }
             }
             .sheet(isPresented: $showTime) {
@@ -128,6 +134,9 @@ struct HomeView: View {
         Tiles(status: status)
         if let r = status.routine, !r.id.isEmpty {
             ScheduleTile(routine: r, disabled: model.busy != nil) { showSchedule = true }
+        }
+        if let o = status.outage, !o.id.isEmpty {
+            OutageTile(outage: o, masterArmed: status.armed ?? false, disabled: model.busy != nil) { showOutage = true }
         }
         LastRun(status: status)
     }
@@ -299,6 +308,45 @@ struct ScheduleTile: View {
                         .monospacedDigit()
                         .foregroundStyle(.primary)
                     Text("\(routine.daysSummary)" + (routine.warningMin > 0 ? " · \(routine.warningMin) min warning" : ""))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.background, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+    }
+}
+
+struct OutageTile: View {
+    var outage: OutageConfig
+    var masterArmed: Bool
+    var disabled: Bool
+    var edit: () -> Void
+    var body: some View {
+        let live = outage.armed && masterArmed
+        Button(action: edit) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        Label("Power outage", systemImage: "bolt.shield")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Text(live ? "Armed" : "Off")
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 7).padding(.vertical, 2)
+                            .background((live ? Color.good : Color.warn).opacity(0.18), in: Capsule())
+                            .foregroundStyle(live ? Color.good : Color.warn)
+                    }
+                    Text(outage.summary)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    Text("Wait \(outage.graceMin) min on battery" + (outage.recoveryMode == "remain_off" ? "" : " · \(outage.recoveryStableMin) min steady mains"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

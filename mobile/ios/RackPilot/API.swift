@@ -118,6 +118,20 @@ struct API {
         return try Status.decode(try await call("POST", "schedule", body))
     }
 
+    func outage(_ cfg: OutageConfig) async throws -> Status {
+        let body: [String: Any] = [
+            "grace_min": cfg.graceMin,
+            "min_charge_pct": cfg.minChargePct,
+            "min_runtime_min": cfg.minRuntimeMin,
+            "max_outage_min": cfg.maxOutageMin,
+            "cancel_if_mains_returns": cfg.cancelIfMainsReturns,
+            "recovery_mode": cfg.recoveryMode,
+            "recovery_stable_min": cfg.recoveryStableMin,
+            "min_recharge_pct": cfg.minRechargePct,
+        ]
+        return try Status.decode(try await call("POST", "outage", body))
+    }
+
     func unpair() async { _ = try? await call("POST", "unpair", [:]) }
 
     /// The certificate a controller presents, for manual pairing. Sends no request body.

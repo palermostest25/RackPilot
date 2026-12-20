@@ -75,6 +75,8 @@ class LogicTest {
         assertTrue(status("""{"routine":{}}""").hero(now) is Hero.NoRoutine)
         val unarmed = status("{" + base.replace("\"armed\":true,\"routine\"", "\"armed\":false,\"routine\"") + "}").hero(now) as Hero.Scheduled
         assertTrue(unarmed.dryRun)
+        val withOutage = status("""{$base,"outage":{"id":"d1","name":"Rack UPS","armed":true,"grace_min":5,"min_charge_pct":60,"min_runtime_min":15,"max_outage_min":10,"cancel_if_mains_returns":true,"recovery_mode":"previous","recovery_stable_min":5,"min_recharge_pct":50}}""")
+        assertEquals("Below 60% or 15 min · auto-starts at 50%", withOutage.outage?.summary())
     }
 
     @Test

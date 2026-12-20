@@ -40,7 +40,8 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual(aPlanned?.clock(perth), "06:00")
         XCTAssertEqual(try status(#"{"routine":{}}"#).hero, .noRoutine)
         // A cached status survives a round trip through storage.
-        let s = try status(#"{\#(base),"ups":{"runtime_s":2460,"load_w":231}}"#)
+        let s = try status(#"{\#(base),"ups":{"runtime_s":2460,"load_w":231},"outage":{"id":"d1","name":"Rack UPS","armed":true,"grace_min":5,"min_charge_pct":60,"min_runtime_min":15,"max_outage_min":10,"cancel_if_mains_returns":true,"recovery_mode":"previous","recovery_stable_min":5,"min_recharge_pct":50}}"#)
+        XCTAssertEqual(s.outage?.summary, "Below 60% or 15 min · auto-starts at 50%")
         XCTAssertEqual(try Status.decode(s.encoded()!), s)
     }
 

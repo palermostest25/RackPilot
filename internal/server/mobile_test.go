@@ -242,4 +242,49 @@ func TestPhoneWakeOverridesAndPermanentSchedule(t *testing.T) {
 		t.Fatal(err)
 	}
 	phoneCall(t, b.a, "POST", "schedule", tok, object{"shutdown_at": "22:00"}, 409)
+
+	// Power outage settings via mobile: validates ranges, updates timings/recovery, never arms.
+	dom := model.Domain{
+		ID:          "dom1",
+		Name:        "Rack UPS",
+		OutageArmed: false,
+		Policy: model.OutagePolicy{
+			DebounceSec:          30,
+			GraceSec:             300,
+			MinChargePct:         60,
+			MinRuntimeSec:        900,
+			MaxOutageSec:         600,
+			CancelIfMainsReturns: true,
+			RecoveryMode:         "previous",
+			RecoveryStableSec:    300,
+			MinRechargePct:       50,
+			ExpectedShutdownSec:  600,
+			StaleAfterSec:        60,
+			MaxParallelBoots:     2,
+		},
+		PolicyOwner: "rackpilot",
+	}
+	if err := b.a.st.Put(ctx, "domain", dom.ID, dom); err != nil {
+		t.Fatal(err)
+	}
+	phoneCall(t, b.a, "POST", "outage", tok, object{"min_charge_pct": 150}, 400)
+	phoneCall(t, b.a, "POST", "outage", tok, object{"recovery_mode": "bogus"}, 400)
+	phoneCall(t, b.a, "POST", "outage", tok, object{"recovery_mode": "list"}, 400)
+	st = phoneCall(t, b.a, "POST", "outage", tok, object{
+		"grace_min":               4,
+		"min_charge_pct":          55,
+		"min_runtime_min":         12,
+		"max_outage_min":          8,
+		"cancel_if_mains_returns": false,
+		"recovery_mode":           "remain_off",
+		"recovery_stable_min":     6,
+		"min_recharge_pct":        65,
+	}, 200)
+	outage := st["outage"].(map[string]any)
+	if outage["armed"] != false || int(outage["grace_min"].(float64)) != 4 || int(outage["min_charge_pct"].(float64)) != 55 ||
+		int(outage["min_runtime_min"].(float64)) != 12 || int(outage["max_outage_min"].(float64)) != 8 ||
+		outage["cancel_if_mains_returns"] != false || outage["recovery_mode"] != "remain_off" ||
+		int(outage["recovery_stable_min"].(float64)) != 6 || int(outage["min_recharge_pct"].(float64)) != 65 {
+		t.Fatalf("outage not updated: %v", outage)
+	}
 }

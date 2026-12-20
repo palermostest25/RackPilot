@@ -14,6 +14,8 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"math"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -108,6 +110,7 @@ func (a *App) registerMobile() {
 	}))
 	a.mux.HandleFunc("POST /api/v1/mobile/routine", a.phoneAuth(a.mobileRoutine))
 	a.mux.HandleFunc("POST /api/v1/mobile/schedule", a.phoneAuth(a.mobileSchedule))
+	a.mux.HandleFunc("POST /api/v1/mobile/outage", a.phoneAuth(a.mobileOutage))
 	a.mux.HandleFunc("POST /api/v1/mobile/unpair", a.phoneAuth(func(w http.ResponseWriter, r *http.Request, p phone) {
 		_, _ = a.st.DB.ExecContext(r.Context(), "DELETE FROM devices WHERE id=?", p.ID)
 		a.bus.Emit(r.Context(), events.Event{Severity: model.SevNotice, Category: "mobile.unpaired", Actor: "phone:" + p.Name, Message: "Phone " + p.Name + " unpaired itself"})
@@ -296,6 +299,38 @@ func activeMobileSchedule(schedules []model.Schedule) *model.Schedule {
 	return sc
 }
 
+func activeMobileDomain(inv *engine.Inventory, hostIDs []string) *model.Domain {
+	ids := make([]string, 0, len(inv.Domains))
+	for id := range inv.Domains {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	want := map[string]bool{}
+	for _, hid := range hostIDs {
+		if s, ok := inv.Systems[hid]; ok && s.DomainID != "" {
+			want[s.DomainID] = true
+		}
+	}
+	var best *model.Domain
+	pick := func(matchHost bool) {
+		for _, id := range ids {
+			d := inv.Domains[id]
+			if d.AlwaysOn || (matchHost && !want[id]) {
+				continue
+			}
+			if best == nil || d.OutageArmed && !best.OutageArmed {
+				cp := d
+				best = &cp
+			}
+		}
+	}
+	pick(true)
+	if best == nil {
+		pick(false)
+	}
+	return best
+}
+
 // mobileStatus is everything the phone shows on one screen.
 func (a *App) mobileStatus(ctx context.Context) (object, error) {
 	loc := a.cfg.Location()
@@ -450,6 +485,21 @@ func (a *App) mobileStatus(ctx context.Context) (object, error) {
 				}
 			}
 			out["ups"] = v
+		}
+	}
+	if d := activeMobileDomain(inv, hostIDs); d != nil {
+		out["outage"] = object{
+			"id":                      d.ID,
+			"name":                    d.Name,
+			"armed":                   d.OutageArmed,
+			"grace_min":               (d.Policy.GraceSec + 30) / 60,
+			"min_charge_pct":          int(math.Round(d.Policy.MinChargePct)),
+			"min_runtime_min":         (d.Policy.MinRuntimeSec + 30) / 60,
+			"max_outage_min":          (d.Policy.MaxOutageSec + 30) / 60,
+			"cancel_if_mains_returns": d.Policy.CancelIfMainsReturns,
+			"recovery_mode":           d.Policy.RecoveryMode,
+			"recovery_stable_min":     (d.Policy.RecoveryStableSec + 30) / 60,
+			"min_recharge_pct":        int(math.Round(d.Policy.MinRechargePct)),
 		}
 	}
 	return out, nil
@@ -629,6 +679,141 @@ func (a *App) mobileSchedule(w http.ResponseWriter, r *http.Request, p phone) {
 	a.bus.Emit(ctx, events.Event{Severity: model.SevNotice, Category: "schedule.updated", Actor: actor, Target: next.ID,
 		Message: "Schedule " + next.Name + " updated by " + actor + " (" + next.ShutdownAt + "–" + next.StartAt + ")"})
 	a.sc.Tick(ctx)
+	st, err := a.mobileStatus(ctx)
+	if err != nil {
+		respond(w, 200, object{"ok": true})
+		return
+	}
+	respond(w, 200, st)
+}
+
+// mobileOutage updates the active power domain's outage shutdown and recovery
+// timings without allowing arming, UPS rewiring, or outlet-cut changes.
+func (a *App) mobileOutage(w http.ResponseWriter, r *http.Request, p phone) {
+	var q struct {
+		GraceMin             *int    `json:"grace_min"`
+		MinChargePct         *int    `json:"min_charge_pct"`
+		MinRuntimeMin        *int    `json:"min_runtime_min"`
+		MaxOutageMin         *int    `json:"max_outage_min"`
+		CancelIfMainsReturns *bool   `json:"cancel_if_mains_returns"`
+		RecoveryMode         *string `json:"recovery_mode"`
+		RecoveryStableMin    *int    `json:"recovery_stable_min"`
+		MinRechargePct       *int    `json:"min_recharge_pct"`
+	}
+	if err := decode(r, &q); err != nil {
+		fail(w, 400, err.Error())
+		return
+	}
+	ctx := r.Context()
+	actor := "phone:" + p.Name
+	inv, err := engine.LoadInventory(ctx, a.st)
+	if err != nil {
+		fail(w, 500, "outage settings unavailable")
+		return
+	}
+	schedules, err := store.List[model.Schedule](ctx, a.st, store.KindSchedule)
+	if err != nil {
+		fail(w, 500, "outage settings unavailable")
+		return
+	}
+	var hostIDs []string
+	if sc := activeMobileSchedule(schedules); sc != nil {
+		hostIDs = inv.Expand(sc.Targets)
+	}
+	cur := activeMobileDomain(inv, hostIDs)
+	if cur == nil {
+		fail(w, 404, "no power domain configured")
+		return
+	}
+	jobs, err := engine.ListJobs(ctx, a.st, true, 10)
+	if err != nil {
+		fail(w, 500, "outage settings unavailable")
+		return
+	}
+	for _, j := range jobs {
+		if j.Meta.DomainID == cur.ID && j.Priority >= engine.PrioOutage {
+			fail(w, 409, "Wait until the active outage job finishes.")
+			return
+		}
+	}
+	next := *cur
+	checkRange := func(name string, v, lo, hi int) error {
+		if v < lo || v > hi {
+			return fmt.Errorf("%s must be between %d and %d", name, lo, hi)
+		}
+		return nil
+	}
+	if q.GraceMin != nil {
+		if err := checkRange("wait time", *q.GraceMin, 0, 120); err != nil {
+			fail(w, 400, phoneError(err))
+			return
+		}
+		next.Policy.GraceSec = *q.GraceMin * 60
+	}
+	if q.MinChargePct != nil {
+		if err := checkRange("minimum battery", *q.MinChargePct, 0, 100); err != nil {
+			fail(w, 400, phoneError(err))
+			return
+		}
+		next.Policy.MinChargePct = float64(*q.MinChargePct)
+	}
+	if q.MinRuntimeMin != nil {
+		if err := checkRange("minimum runtime", *q.MinRuntimeMin, 0, 1440); err != nil {
+			fail(w, 400, phoneError(err))
+			return
+		}
+		next.Policy.MinRuntimeSec = *q.MinRuntimeMin * 60
+	}
+	if q.MaxOutageMin != nil {
+		if err := checkRange("max time on battery", *q.MaxOutageMin, 0, 1440); err != nil {
+			fail(w, 400, phoneError(err))
+			return
+		}
+		next.Policy.MaxOutageSec = *q.MaxOutageMin * 60
+	}
+	if q.CancelIfMainsReturns != nil {
+		next.Policy.CancelIfMainsReturns = *q.CancelIfMainsReturns
+	}
+	if q.RecoveryMode != nil {
+		switch *q.RecoveryMode {
+		case "previous", "remain_off":
+			next.Policy.RecoveryMode = *q.RecoveryMode
+		case "list":
+			if len(cur.Policy.RecoveryList) == 0 {
+				fail(w, 400, "Configure the recovery system list in RackPilot on the web first.")
+				return
+			}
+			next.Policy.RecoveryMode = "list"
+		default:
+			fail(w, 400, "Unknown recovery mode")
+			return
+		}
+	}
+	if q.RecoveryStableMin != nil {
+		if err := checkRange("steady mains wait", *q.RecoveryStableMin, 0, 120); err != nil {
+			fail(w, 400, phoneError(err))
+			return
+		}
+		next.Policy.RecoveryStableSec = *q.RecoveryStableMin * 60
+	}
+	if q.MinRechargePct != nil {
+		if err := checkRange("recharge target", *q.MinRechargePct, 0, 100); err != nil {
+			fail(w, 400, phoneError(err))
+			return
+		}
+		next.Policy.MinRechargePct = float64(*q.MinRechargePct)
+	}
+	if err := next.Policy.Validate(); err != nil {
+		a.bus.Emit(ctx, events.Event{Severity: model.SevNotice, Category: "mobile.rejected", Actor: actor, Message: "Phone outage update rejected: " + secrets.RedactString(err.Error())})
+		fail(w, 400, phoneError(err))
+		return
+	}
+	if err := a.st.Put(ctx, store.KindDomain, next.ID, next); err != nil {
+		fail(w, 500, "could not save outage settings")
+		return
+	}
+	a.bus.Emit(ctx, events.Event{Severity: model.SevNotice, Category: "domain.updated", Actor: actor, Target: next.ID,
+		Message: "Power outage settings for " + next.Name + " updated by " + actor})
 	st, err := a.mobileStatus(ctx)
 	if err != nil {
 		respond(w, 200, object{"ok": true})

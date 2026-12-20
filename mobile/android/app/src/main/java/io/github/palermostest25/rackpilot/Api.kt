@@ -118,6 +118,27 @@ data class Ups(
 )
 
 @Serializable
+data class OutageConfig(
+    val id: String = "",
+    val name: String = "",
+    val armed: Boolean = false,
+    @SerialName("grace_min") val graceMin: Int = 5,
+    @SerialName("min_charge_pct") val minChargePct: Int = 60,
+    @SerialName("min_runtime_min") val minRuntimeMin: Int = 15,
+    @SerialName("max_outage_min") val maxOutageMin: Int = 10,
+    @SerialName("cancel_if_mains_returns") val cancelIfMainsReturns: Boolean = true,
+    @SerialName("recovery_mode") val recoveryMode: String = "previous",
+    @SerialName("recovery_stable_min") val recoveryStableMin: Int = 5,
+    @SerialName("min_recharge_pct") val minRechargePct: Int = 50,
+) {
+    fun summary(): String {
+        val down = "Below $minChargePct% or $minRuntimeMin min"
+        val up = if (recoveryMode == "remain_off") "stays off" else "auto-starts at $minRechargePct%"
+        return "$down · $up"
+    }
+}
+
+@Serializable
 data class AlertRoutes(
     val warning: Boolean = true,
     val shutdown: Boolean = true,
@@ -153,6 +174,7 @@ data class Status(
     val hosts: List<Host> = emptyList(),
     val guests: Guests = Guests(),
     val ups: Ups? = null,
+    val outage: OutageConfig? = null,
 )
 
 @Serializable
@@ -289,6 +311,20 @@ class Api(private val base: String, private val token: String?, pin: String?) {
             put("warning_min", warningMin)
         }
         return decode(call("POST", "schedule", body))
+    }
+
+    suspend fun outage(cfg: OutageConfig): Status {
+        val body = buildJsonObject {
+            put("grace_min", cfg.graceMin)
+            put("min_charge_pct", cfg.minChargePct)
+            put("min_runtime_min", cfg.minRuntimeMin)
+            put("max_outage_min", cfg.maxOutageMin)
+            put("cancel_if_mains_returns", cfg.cancelIfMainsReturns)
+            put("recovery_mode", cfg.recoveryMode)
+            put("recovery_stable_min", cfg.recoveryStableMin)
+            put("min_recharge_pct", cfg.minRechargePct)
+        }
+        return decode(call("POST", "outage", body))
     }
 
     suspend fun unpair() {

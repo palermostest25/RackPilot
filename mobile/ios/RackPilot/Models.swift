@@ -109,6 +109,26 @@ struct Ups: Codable, Equatable {
     var loadW: Double?
 }
 
+struct OutageConfig: Codable, Equatable {
+    var id: String = ""
+    var name: String = ""
+    var armed: Bool = false
+    var graceMin: Int = 5
+    var minChargePct: Int = 60
+    var minRuntimeMin: Int = 15
+    var maxOutageMin: Int = 10
+    var cancelIfMainsReturns: Bool = true
+    var recoveryMode: String = "previous"
+    var recoveryStableMin: Int = 5
+    var minRechargePct: Int = 50
+
+    var summary: String {
+        let down = "Below \(minChargePct)% or \(minRuntimeMin) min"
+        let up = recoveryMode == "remain_off" ? "stays off" : "auto-starts at \(minRechargePct)%"
+        return "\(down) · \(up)"
+    }
+}
+
 struct AlertRoutes: Codable, Equatable {
     var warning: Bool?
     var shutdown: Bool?
@@ -149,6 +169,7 @@ struct Status: Codable, Equatable {
     var hosts: [Host]?
     var guests: Guests?
     var ups: Ups?
+    var outage: OutageConfig?
 
     var zone: TimeZone { timezone.flatMap(TimeZone.init(identifier:)) ?? .current }
 

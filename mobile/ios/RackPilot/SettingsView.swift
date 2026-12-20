@@ -6,24 +6,41 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var confirm = false
     @State private var showSchedule = false
+    @State private var showOutage = false
     @State private var allowed = true
 
     var body: some View {
         NavigationStack {
             Form {
-                if let s = model.status, let r = s.routine, !r.id.isEmpty {
+                if let s = model.status, (s.routine?.id.isEmpty == false || s.outage?.id.isEmpty == false) {
                     Section("Routine") {
-                        Button {
-                            showSchedule = true
-                        } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Permanent schedule").foregroundStyle(.primary)
-                                    Text((r.startEnabled ? "\(r.shutdownAt) – \(r.startAt)" : "Shuts down \(r.shutdownAt)") + " · \(r.daysSummary)")
-                                        .font(.caption).foregroundStyle(.secondary)
+                        if let r = s.routine, !r.id.isEmpty {
+                            Button {
+                                showSchedule = true
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("Permanent schedule").foregroundStyle(.primary)
+                                        Text((r.startEnabled ? "\(r.shutdownAt) – \(r.startAt)" : "Shuts down \(r.shutdownAt)") + " · \(r.daysSummary)")
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.tertiary)
                                 }
-                                Spacer()
-                                Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.tertiary)
+                            }
+                        }
+                        if let o = s.outage, !o.id.isEmpty {
+                            Button {
+                                showOutage = true
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("Power outage").foregroundStyle(.primary)
+                                        Text(o.summary).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.tertiary)
+                                }
                             }
                         }
                     }
@@ -72,6 +89,11 @@ struct SettingsView: View {
             .sheet(isPresented: $showSchedule) {
                 if let s = model.status, let r = s.routine, !r.id.isEmpty {
                     ScheduleSheet(routine: r, zone: s.zone).environmentObject(model)
+                }
+            }
+            .sheet(isPresented: $showOutage) {
+                if let s = model.status, let o = s.outage, !o.id.isEmpty {
+                    OutageSheet(initial: o, masterArmed: s.armed ?? false).environmentObject(model)
                 }
             }
             .task {

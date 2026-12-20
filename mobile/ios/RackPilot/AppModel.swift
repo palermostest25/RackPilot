@@ -152,6 +152,35 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func saveOutage(_ cfg: OutageConfig, onSuccess: @escaping () -> Void) {
+        guard busy == nil, let p = Store.pairing else { return }
+        busy = "outage"
+        Task {
+            do {
+                let s = try await p.api.outage(cfg)
+                guard p == Store.pairing else { busy = nil; return }
+                Store.lastStatus = s
+                withAnimation(.snappy) { status = s }
+                updated = Date()
+                error = nil
+                toast = "Power outage settings saved"
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                onSuccess()
+            } catch let e as APIError where e.unauthorized {
+                if Store.pairing == p {
+                    Alerts.forget()
+                    paired = false
+                    status = nil
+                    error = e.message
+                }
+            } catch {
+                toast = error.localizedDescription
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
+            }
+            busy = nil
+        }
+    }
+
     func pair(_ link: PairLink, approvedPin: String? = nil) {
         guard !paired, busy == nil else { return }
         busy = "pair"
