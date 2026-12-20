@@ -123,7 +123,6 @@ struct API {
             "grace_min": cfg.graceMin,
             "min_charge_pct": cfg.minChargePct,
             "min_runtime_min": cfg.minRuntimeMin,
-            "max_outage_min": cfg.maxOutageMin,
             "cancel_if_mains_returns": cfg.cancelIfMainsReturns,
             "recovery_mode": cfg.recoveryMode,
             "recovery_stable_min": cfg.recoveryStableMin,

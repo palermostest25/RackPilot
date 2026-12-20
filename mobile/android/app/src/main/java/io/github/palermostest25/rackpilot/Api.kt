@@ -318,7 +318,6 @@ class Api(private val base: String, private val token: String?, pin: String?) {
             put("grace_min", cfg.graceMin)
             put("min_charge_pct", cfg.minChargePct)
             put("min_runtime_min", cfg.minRuntimeMin)
-            put("max_outage_min", cfg.maxOutageMin)
             put("cancel_if_mains_returns", cfg.cancelIfMainsReturns)
             put("recovery_mode", cfg.recoveryMode)
             put("recovery_stable_min", cfg.recoveryStableMin)

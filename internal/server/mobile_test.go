@@ -287,4 +287,11 @@ func TestPhoneWakeOverridesAndPermanentSchedule(t *testing.T) {
 		int(outage["recovery_stable_min"].(float64)) != 6 || int(outage["min_recharge_pct"].(float64)) != 65 {
 		t.Fatalf("outage not updated: %v", outage)
 	}
+	// Lowering min_charge_pct below hidden critical_charge_pct clamps critical_charge_pct,
+	// and raising grace_min above hidden max_outage_sec clears max_outage_sec.
+	st = phoneCall(t, b.a, "POST", "outage", tok, object{"grace_min": 20, "min_charge_pct": 25}, 200)
+	outage = st["outage"].(map[string]any)
+	if int(outage["grace_min"].(float64)) != 20 || int(outage["min_charge_pct"].(float64)) != 25 || int(outage["max_outage_min"].(float64)) != 0 {
+		t.Fatalf("outage clamp/clear failed: %v", outage)
+	}
 }

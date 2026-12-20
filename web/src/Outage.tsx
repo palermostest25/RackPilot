@@ -111,6 +111,7 @@ function OutageDomain({
   const minInput = (
     key: string,
     label: string,
+    help: string,
     min: number,
     max: number,
   ) => (
@@ -123,19 +124,28 @@ function OutageDomain({
         required
         disabled={!canEdit}
         value={d.policy[key] === "" ? "" : fmtMin(d.policy[key])}
-        onChange={(e) =>
-          setPolicy({
-            [key]:
-              e.target.value === ""
-                ? ""
-                : Math.max(0, Math.round(e.target.valueAsNumber * 60)),
-          })
-        }
+        onChange={(e) => {
+          const val =
+            e.target.value === ""
+              ? ""
+              : Math.max(0, Math.round(e.target.valueAsNumber * 60));
+          const patch: Record<string, any> = { [key]: val };
+          if (
+            key === "grace_sec" &&
+            typeof val === "number" &&
+            d.policy.max_outage_sec > 0 &&
+            d.policy.max_outage_sec < val + (d.policy.debounce_sec || 0)
+          ) {
+            patch.max_outage_sec = 0;
+          }
+          setPolicy(patch);
+        }}
       />
+      <small>{help}</small>
     </label>
   );
 
-  const pctInput = (key: string, label: string) => (
+  const pctInput = (key: string, label: string, help: string) => (
     <label key={key}>
       {label}
       <input
@@ -145,17 +155,50 @@ function OutageDomain({
         required
         disabled={!canEdit}
         value={d.policy[key] === "" ? "" : (d.policy[key] ?? 0)}
-        onChange={(e) =>
-          setPolicy({
-            [key]:
-              e.target.value === ""
-                ? ""
-                : Math.min(100, Math.max(0, Math.round(e.target.valueAsNumber))),
-          })
-        }
+        onChange={(e) => {
+          const val =
+            e.target.value === ""
+              ? ""
+              : Math.min(100, Math.max(0, Math.round(e.target.valueAsNumber)));
+          const patch: Record<string, any> = { [key]: val };
+          if (
+            key === "min_charge_pct" &&
+            typeof val === "number" &&
+            d.policy.critical_charge_pct > val
+          ) {
+            patch.critical_charge_pct = val;
+          }
+          setPolicy(patch);
+        }}
       />
+      <small>{help}</small>
     </label>
   );
+
+  const graceMin = fmtMin(d.policy.grace_sec);
+  const runtimeMin = fmtMin(d.policy.min_runtime_sec);
+  const stableMin = fmtMin(d.policy.recovery_stable_sec);
+  const shutdownSummary =
+    `Shuts down ${graceMin > 0 ? `after ${graceMin} min on battery` : "as soon as power drops"}` +
+    (d.policy.min_charge_pct > 0 || runtimeMin > 0
+      ? ", or sooner if the UPS hits " +
+        [
+          d.policy.min_charge_pct > 0 ? `${d.policy.min_charge_pct}% battery` : "",
+          runtimeMin > 0 ? `${runtimeMin} min left` : "",
+        ]
+          .filter(Boolean)
+          .join(" or ")
+      : "") +
+    ".";
+  const recoverySummary =
+    d.policy.recovery_mode === "remain_off"
+      ? "Stays off until you turn it back on manually."
+      : `Waits for ${[
+          stableMin > 0 ? `${stableMin} min of steady power` : "",
+          d.policy.min_recharge_pct > 0 ? `${d.policy.min_recharge_pct}% battery` : "",
+        ]
+          .filter(Boolean)
+          .join(" and ") || "power to return"}, then turns everything back on.`;
 
   return (
     <>
@@ -265,9 +308,15 @@ function OutageDomain({
             notify("Power outage settings saved");
           }}
         >
+          <div className="notice stack">
+            <strong>How it works</strong>
+            <span>{shutdownSummary}</span>
+            <span>{recoverySummary}</span>
+          </div>
           <h3>
-            <ShieldAlert size={16} /> Auto shut down on battery
+            <ShieldAlert size={16} /> When power goes out
           </h3>
+          <small>Whichever limit is reached first starts a clean shutdown.</small>
           <label className="check">
             <input
               type="checkbox"
@@ -281,12 +330,22 @@ function OutageDomain({
             <span>Automatically shut down during a power outage</span>
           </label>
           <div className="fields">
-            {minInput("grace_sec", "Wait before shutting down (min)", 0, 120)}
-            {pctInput("min_charge_pct", "Shut down below battery (%)")}
-            {minInput("min_runtime_sec", "Shut down below runtime (min)", 0, 1440)}
             {minInput(
-              "max_outage_sec",
-              "Max time on battery (min, 0 = off)",
+              "grace_sec",
+              "Wait before shutting down (min)",
+              "Ignores brief power blips. Shuts down if power stays out this long.",
+              0,
+              120,
+            )}
+            {pctInput(
+              "min_charge_pct",
+              "Or if battery drops to (%)",
+              "Don't wait for the timer if the UPS charge reaches this level.",
+            )}
+            {minInput(
+              "min_runtime_sec",
+              "Or if runtime drops to (min)",
+              "Shut down early if the UPS estimates less than this much time left.",
               0,
               1440,
             )}
@@ -303,7 +362,7 @@ function OutageDomain({
             <span>Cancel shutdown if power returns before it starts</span>
           </label>
 
-          <h3>Auto turn back on when power returns</h3>
+          <h3>When power comes back</h3>
           <div className="fields">
             <label>
               When mains power returns
@@ -318,9 +377,19 @@ function OutageDomain({
               </select>
             </label>
             {d.policy.recovery_mode !== "remain_off" &&
-              minInput("recovery_stable_sec", "Wait for steady mains (min)", 0, 120)}
+              minInput(
+                "recovery_stable_sec",
+                "Wait for steady power (min)",
+                "Makes sure mains power stays stable before starting the servers.",
+                0,
+                120,
+              )}
             {d.policy.recovery_mode !== "remain_off" &&
-              pctInput("min_recharge_pct", "Wait until battery reaches (%)")}
+              pctInput(
+                "min_recharge_pct",
+                "Wait for battery charge (%)",
+                "Ensures enough battery is left in case power drops again.",
+              )}
           </div>
           {d.policy.recovery_mode === "list" && (
             <Choices
@@ -381,6 +450,12 @@ function OutageDomain({
             <summary>Advanced</summary>
             <div className="stack">
               <div className="fields">
+                {p("max_outage_sec", "Hard max time on battery · s (0 disables)", "number", {
+                  min: 0,
+                  max: 86400,
+                  required: true,
+                  disabled: !canEdit,
+                })}
                 {p("debounce_sec", "Battery debounce · s", "number", {
                   min: 0,
                   max: 600,

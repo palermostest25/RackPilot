@@ -749,6 +749,9 @@ func (a *App) mobileOutage(w http.ResponseWriter, r *http.Request, p phone) {
 			return
 		}
 		next.Policy.GraceSec = *q.GraceMin * 60
+		if q.MaxOutageMin == nil && next.Policy.MaxOutageSec > 0 && next.Policy.MaxOutageSec < next.Policy.GraceSec+next.Policy.DebounceSec {
+			next.Policy.MaxOutageSec = 0
+		}
 	}
 	if q.MinChargePct != nil {
 		if err := checkRange("minimum battery", *q.MinChargePct, 0, 100); err != nil {
@@ -756,6 +759,9 @@ func (a *App) mobileOutage(w http.ResponseWriter, r *http.Request, p phone) {
 			return
 		}
 		next.Policy.MinChargePct = float64(*q.MinChargePct)
+		if next.Policy.CriticalChargePct > next.Policy.MinChargePct {
+			next.Policy.CriticalChargePct = next.Policy.MinChargePct
+		}
 	}
 	if q.MinRuntimeMin != nil {
 		if err := checkRange("minimum runtime", *q.MinRuntimeMin, 0, 1440); err != nil {
