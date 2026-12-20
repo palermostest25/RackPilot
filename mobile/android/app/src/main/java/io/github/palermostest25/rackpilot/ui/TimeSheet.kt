@@ -104,3 +104,83 @@ fun TimeSheet(status: Status, hero: Hero.Scheduled, onDismiss: () -> Unit, onSet
         }
     }
 }
+
+/** Picks a new wake-up time for tonight / this morning (earlier or later than usual). */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun WakeSheet(
+    status: Status,
+    at: Instant,
+    planned: Instant,
+    after: Instant?,
+    onDismiss: () -> Unit,
+    onSet: (Instant, String) -> Unit,
+    onReset: (() -> Unit)? = null,
+) {
+    val zone = status.zone()
+    val start = at.atZone(zone).toLocalTime()
+    val picker = rememberTimePickerState(start.hour, start.minute, is24Hour = true)
+    var chip by remember { mutableStateOf<Int?>(null) }
+    val now = rememberNow()
+    val sheet = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded))
+    LaunchedEffect(picker.hour, picker.minute) {
+        if (chip != null && at.plus(Duration.ofMinutes(chip!!.toLong())).atZone(zone).toLocalTime().let { it.hour != picker.hour || it.minute != picker.minute }) chip = null
+    }
+    val time = LocalTime.of(picker.hour, picker.minute)
+    val picked = chip?.let { at.plus(Duration.ofMinutes(it.toLong())) }
+        ?: if (time == start.withSecond(0).withNano(0)) at else {
+            val baseDay = planned.atZone(zone).toLocalDate()
+            listOf(baseDay.minusDays(1), baseDay, baseDay.plusDays(1))
+                .map { it.atTime(time).atZone(zone).toInstant() }
+                .minBy { Duration.between(planned, it).abs() }
+        }
+    val diff = Duration.between(planned, picked)
+    val tooSoon = after != null && !picked.isAfter(after)
+    val tooFar = diff.abs().toMinutes() > 12 * 60
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 22.dp).navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text("Wake up at", style = MaterialTheme.typography.titleLarge)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf(-120, -60, -30, 30, 60, 120).forEach { m ->
+                    FilterChip(
+                        selected = chip == m,
+                        onClick = {
+                            chip = m
+                            val t = at.plus(Duration.ofMinutes(m.toLong())).atZone(zone).toLocalTime()
+                            picker.hour = t.hour
+                            picker.minute = t.minute
+                        },
+                        label = { Text((if (m < 0) "−" else "+") + Duration.ofMinutes(kotlin.math.abs(m).toLong()).human()) },
+                    )
+                }
+            }
+            TimePicker(state = picker)
+            val note = when {
+                !picked.isAfter(now) -> "That time has passed"
+                tooSoon -> "Choose a time after shutdown"
+                tooFar -> "Within 12 hours of the usual wake time"
+                diff.isNegative -> "${diff.abs().human()} earlier than usual · in ${Duration.between(now, picked).human()}"
+                diff.isZero -> "The usual wake time"
+                else -> "${diff.human()} later than usual"
+            }
+            Text("${picked.day(zone, now)} · $note", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+            Button(
+                onClick = { onSet(picked, "Wake-up set for ${picked.clock(zone)}") },
+                enabled = picked.isAfter(now) && !tooSoon && !tooFar && Duration.between(at, picked).abs().seconds >= 60,
+                modifier = Modifier.fillMaxWidth().height(56.dp),
+                shape = RoundedCornerShape(18.dp),
+            ) { Text("Wake at ${picked.clock(zone)}") }
+            if (onReset != null && Duration.between(planned, at).abs().seconds >= 60) {
+                androidx.compose.material3.OutlinedButton(
+                    onClick = onReset,
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    shape = RoundedCornerShape(18.dp),
+                ) { Text("Back to usual ${planned.clock(zone)}") }
+            }
+        }
+    }
+}

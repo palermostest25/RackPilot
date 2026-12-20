@@ -15,7 +15,9 @@ struct Occurrence: Codable, Equatable {
     var key: String
     var at: String
     var planned: String?
+    var wakeKey: String?
     var wakeAt: String?
+    var wakePlanned: String?
 }
 
 struct Routine: Codable, Equatable {
@@ -26,6 +28,7 @@ struct Routine: Codable, Equatable {
     var startAt: String = ""
     var startEnabled: Bool = false
     var warningMin: Int = 0
+    var days: [Bool] = []
     var next: Occurrence?
     var skipped: [Occurrence] = []
 
@@ -39,8 +42,26 @@ struct Routine: Codable, Equatable {
         startAt = try c.decodeIfPresent(String.self, forKey: .startAt) ?? ""
         startEnabled = try c.decodeIfPresent(Bool.self, forKey: .startEnabled) ?? false
         warningMin = try c.decodeIfPresent(Int.self, forKey: .warningMin) ?? 0
+        days = try c.decodeIfPresent([Bool].self, forKey: .days) ?? []
         next = try c.decodeIfPresent(Occurrence.self, forKey: .next)
         skipped = try c.decodeIfPresent([Occurrence].self, forKey: .skipped) ?? []
+    }
+
+    var activeDays: [Bool] {
+        days.count == 7 ? days : Array(repeating: true, count: 7)
+    }
+
+    var daysSummary: String {
+        let d = activeDays
+        let every = d.allSatisfy { $0 }
+        if every { return "Every day" }
+        let weekdays = !d[0] && d[1] && d[2] && d[3] && d[4] && d[5] && !d[6]
+        if weekdays { return "Weekdays" }
+        let weekends = d[0] && !d[1] && !d[2] && !d[3] && !d[4] && !d[5] && d[6]
+        if weekends { return "Weekends" }
+        let order: [(Int, String)] = [(1, "Mon"), (2, "Tue"), (3, "Wed"), (4, "Thu"), (5, "Fri"), (6, "Sat"), (0, "Sun")]
+        let names = order.compactMap { d[$0.0] ? $0.1 : nil }
+        return names.isEmpty ? "No days" : names.joined(separator: ", ")
     }
 }
 
@@ -60,7 +81,9 @@ struct JobInfo: Codable, Equatable {
 
 struct Asleep: Codable, Equatable {
     var since: String?
+    var wakeKey: String?
     var wakeAt: String?
+    var wakePlanned: String?
 }
 
 struct Host: Codable, Equatable, Identifiable {
@@ -144,16 +167,16 @@ struct Status: Codable, Equatable {
 
 /// What the rack is doing, reduced to the one thing the home screen leads with.
 enum Hero: Equatable {
-    case scheduled(key: String, at: Date, planned: Date?, wake: Date?, warning: Bool, dryRun: Bool)
+    case scheduled(key: String, at: Date, planned: Date?, wakeKey: String?, wake: Date?, wakePlanned: Date?, warning: Bool, dryRun: Bool)
     case shuttingDown(done: Int, total: Int, dryRun: Bool)
     case wakingUp(done: Int, total: Int)
-    case asleep(since: Date?, wake: Date?)
+    case asleep(since: Date?, wakeKey: String?, wake: Date?, wakePlanned: Date?)
     case needsAttention(String)
     case noRoutine
 
     var kind: String {
         switch self {
-        case .scheduled(_, _, _, _, let w, _): return w ? "warning" : "scheduled"
+        case .scheduled(_, _, _, _, _, _, let w, _): return w ? "warning" : "scheduled"
         case .shuttingDown: return "running"
         case .wakingUp: return "waking"
         case .asleep: return "asleep"
@@ -170,11 +193,11 @@ extension Status {
             if j.kind == "shutdown" && j.state == "running" { return .shuttingDown(done: j.done ?? 0, total: j.total ?? 0, dryRun: j.dryRun ?? false) }
             if j.kind == "startup" { return .wakingUp(done: j.done ?? 0, total: j.total ?? 0) }
         }
-        if let a = asleep { return .asleep(since: parseTime(a.since), wake: parseTime(a.wakeAt)) }
+        if let a = asleep { return .asleep(since: parseTime(a.since), wakeKey: a.wakeKey, wake: parseTime(a.wakeAt), wakePlanned: parseTime(a.wakePlanned)) }
         guard let r = routine, let n = r.next, let at = parseTime(n.at) else { return .noRoutine }
         let warning = job?.kind == "shutdown" && job?.state == "pending" && job?.key == n.key
         let dry = (job?.dryRun ?? false) || !r.armed || !(armed ?? false)
-        return .scheduled(key: n.key, at: at, planned: parseTime(n.planned), wake: parseTime(n.wakeAt), warning: warning, dryRun: dry)
+        return .scheduled(key: n.key, at: at, planned: parseTime(n.planned), wakeKey: n.wakeKey, wake: parseTime(n.wakeAt), wakePlanned: parseTime(n.wakePlanned), warning: warning, dryRun: dry)
     }
 
     /// Tonight's shutdown skipped by the owner, if any (shown with Undo).

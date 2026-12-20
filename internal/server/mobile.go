@@ -107,6 +107,7 @@ func (a *App) registerMobile() {
 		respond(w, 200, st)
 	}))
 	a.mux.HandleFunc("POST /api/v1/mobile/routine", a.phoneAuth(a.mobileRoutine))
+	a.mux.HandleFunc("POST /api/v1/mobile/schedule", a.phoneAuth(a.mobileSchedule))
 	a.mux.HandleFunc("POST /api/v1/mobile/unpair", a.phoneAuth(func(w http.ResponseWriter, r *http.Request, p phone) {
 		_, _ = a.st.DB.ExecContext(r.Context(), "DELETE FROM devices WHERE id=?", p.ID)
 		a.bus.Emit(r.Context(), events.Event{Severity: model.SevNotice, Category: "mobile.unpaired", Actor: "phone:" + p.Name, Message: "Phone " + p.Name + " unpaired itself"})
@@ -276,10 +277,23 @@ func summarizeJob(j engine.Job) *mobileJob {
 }
 
 type mobileOcc struct {
-	Key     string     `json:"key"`
-	At      time.Time  `json:"at"`
-	Planned *time.Time `json:"planned,omitempty"`
-	WakeAt  *time.Time `json:"wake_at,omitempty"`
+	Key         string     `json:"key"`
+	At          time.Time  `json:"at"`
+	Planned     *time.Time `json:"planned,omitempty"`
+	WakeKey     string     `json:"wake_key,omitempty"`
+	WakeAt      *time.Time `json:"wake_at,omitempty"`
+	WakePlanned *time.Time `json:"wake_planned,omitempty"`
+}
+
+func activeMobileSchedule(schedules []model.Schedule) *model.Schedule {
+	var sc *model.Schedule
+	for i := range schedules {
+		s := &schedules[i]
+		if s.Enabled && s.Validate() == nil && (sc == nil || s.Armed && !sc.Armed) {
+			sc = s
+		}
+	}
+	return sc
 }
 
 // mobileStatus is everything the phone shows on one screen.
@@ -297,18 +311,12 @@ func (a *App) mobileStatus(ctx context.Context) (object, error) {
 	out := object{"server_time": now, "timezone": loc.String(), "version": a.version, "armed": a.ex.Armed(), "max_delay_min": int(a.cfg.Duration("scheduler.max_delay_min", time.Minute) / time.Minute)}
 
 	// The routine: the armed schedule, else the first enabled one.
-	var sc *model.Schedule
-	for i := range schedules {
-		s := &schedules[i]
-		if s.Enabled && s.Validate() == nil && (sc == nil || s.Armed && !sc.Armed) {
-			sc = s
-		}
-	}
+	sc := activeMobileSchedule(schedules)
 	wakes := map[string]time.Time{}
 	routine := object{}
 	hostIDs := []string{}
 	if sc != nil {
-		routine = object{"id": sc.ID, "name": sc.Name, "armed": sc.Armed, "shutdown_at": sc.ShutdownAt, "start_at": sc.StartAt, "start_enabled": sc.StartEnabled, "warning_min": sc.WarningMin}
+		routine = object{"id": sc.ID, "name": sc.Name, "armed": sc.Armed, "shutdown_at": sc.ShutdownAt, "start_at": sc.StartAt, "start_enabled": sc.StartEnabled, "warning_min": sc.WarningMin, "days": sc.Days}
 		skipped := []mobileOcc{}
 		for _, o := range engine.Occurrences(*sc, loc, now.Add(-36*time.Hour), now.Add(8*24*time.Hour)) {
 			if o.Kind == "startup" {
@@ -326,7 +334,15 @@ func (a *App) mobileStatus(ctx context.Context) (object, error) {
 		if o, s := engine.NextForSchedules(ctx, a.st, loc, now, []model.Schedule{*sc}); o != nil && s.ID == sc.ID {
 			n := mobileOcc{Key: o.Key, At: o.At, Planned: o.Planned}
 			if w, ok := wakes[o.Date]; ok && sc.StartEnabled {
-				n.WakeAt = &w
+				wakeKey := engine.OccKey(sc.ID, o.Date, "startup")
+				planned := w
+				eff := w
+				if ov, ok := engine.WakeOverride(ctx, a.st, wakeKey); ok {
+					eff = ov
+				}
+				n.WakeKey = wakeKey
+				n.WakeAt = &eff
+				n.WakePlanned = &planned
 			}
 			routine["next"] = n
 		}
@@ -369,9 +385,25 @@ func (a *App) mobileStatus(ctx context.Context) (object, error) {
 			// Asleep: tonight's shutdown finished and the morning start is still ahead.
 			parts := strings.Split(j.OccurrenceKey, ":")
 			if j.Kind == "shutdown" && j.State == engine.JobCompleted && !j.DryRun && len(parts) == 4 && now.Sub(j.FinishedAt) < 20*time.Hour {
-				sleep := object{"since": j.FinishedAt}
-				if w, ok := wakes[parts[2]]; ok && sc != nil && sc.StartEnabled && w.After(now.Add(-12*time.Hour)) {
-					sleep["wake_at"] = w
+				wakeKey := engine.OccKey(sc.ID, parts[2], "startup")
+				sleep := object{"since": j.FinishedAt, "wake_key": wakeKey}
+				var planned *time.Time
+				if full.Meta.WakeAt != nil {
+					t := *full.Meta.WakeAt
+					planned = &t
+				} else if w, ok := wakes[parts[2]]; ok && sc.StartEnabled {
+					t := w
+					planned = &t
+				}
+				if planned != nil {
+					eff := *planned
+					if ov, ok := engine.WakeOverride(ctx, a.st, wakeKey); ok {
+						eff = ov
+					}
+					if eff.After(now.Add(-12 * time.Hour)) {
+						sleep["wake_at"] = eff
+						sleep["wake_planned"] = *planned
+					}
 				}
 				out["asleep"] = sleep
 			}
@@ -461,6 +493,12 @@ func (a *App) mobileRoutine(w http.ResponseWriter, r *http.Request, p phone) {
 		err = a.sc.Skip(ctx, q.Key, actor)
 	case "unskip":
 		err = a.sc.Unskip(ctx, q.Key, actor)
+	case "wake_now":
+		_, err = a.sc.WakeNow(ctx, q.Key, actor)
+	case "set_wake":
+		_, err = a.sc.SetWake(ctx, q.Key, q.At, actor)
+	case "reset_wake":
+		err = a.sc.ResetWake(ctx, q.Key, actor)
 	default:
 		err = errors.New("unknown action")
 	}
@@ -516,6 +554,87 @@ func (a *App) setShutdown(ctx context.Context, key string, at time.Time, limit t
 	}
 	_, err := a.sc.Delay(ctx, key, d, limit, actor)
 	return err
+}
+
+// mobileSchedule updates the permanent routine timing (times, wake toggle,
+// weekdays and warning lead) without allowing arming or target changes.
+func (a *App) mobileSchedule(w http.ResponseWriter, r *http.Request, p phone) {
+	var q struct {
+		ShutdownAt   string   `json:"shutdown_at"`
+		StartAt      string   `json:"start_at"`
+		StartEnabled *bool    `json:"start_enabled"`
+		Days         *[7]bool `json:"days"`
+		WarningMin   *int     `json:"warning_min"`
+	}
+	if err := decode(r, &q); err != nil {
+		fail(w, 400, err.Error())
+		return
+	}
+	ctx := r.Context()
+	actor := "phone:" + p.Name
+	schedules, err := store.List[model.Schedule](ctx, a.st, store.KindSchedule)
+	if err != nil {
+		fail(w, 500, "schedule unavailable")
+		return
+	}
+	cur := activeMobileSchedule(schedules)
+	if cur == nil {
+		fail(w, 404, "no routine configured")
+		return
+	}
+	jobs, err := engine.ListJobs(ctx, a.st, true, 10)
+	if err != nil {
+		fail(w, 500, "schedule unavailable")
+		return
+	}
+	for _, j := range jobs {
+		if j.Meta.ScheduleID == cur.ID || strings.HasPrefix(j.OccurrenceKey, "sched:"+cur.ID+":") {
+			if j.State == engine.JobPending {
+				fail(w, 409, "Tonight's shutdown is about to start. Skip or change tonight's time first.")
+				return
+			}
+			fail(w, 409, "Wait until the active shutdown or startup finishes.")
+			return
+		}
+	}
+	next := *cur
+	if q.ShutdownAt != "" {
+		next.ShutdownAt = q.ShutdownAt
+	}
+	if q.StartAt != "" {
+		next.StartAt = q.StartAt
+	}
+	if q.StartEnabled != nil {
+		next.StartEnabled = *q.StartEnabled
+	}
+	if q.Days != nil {
+		next.Days = *q.Days
+	}
+	if q.WarningMin != nil {
+		next.WarningMin = *q.WarningMin
+	}
+	if err := next.Validate(); err != nil {
+		a.bus.Emit(ctx, events.Event{Severity: model.SevNotice, Category: "mobile.rejected", Actor: actor, Message: "Phone schedule update rejected: " + secrets.RedactString(err.Error())})
+		fail(w, 400, phoneError(err))
+		return
+	}
+	if next.ShutdownAt != cur.ShutdownAt || next.StartAt != cur.StartAt || next.Days != cur.Days || next.StartEnabled != cur.StartEnabled {
+		now := time.Now().UTC()
+		next.ActiveSince = &now
+	}
+	if err := a.st.Put(ctx, store.KindSchedule, next.ID, next); err != nil {
+		fail(w, 500, "could not save schedule")
+		return
+	}
+	a.bus.Emit(ctx, events.Event{Severity: model.SevNotice, Category: "schedule.updated", Actor: actor, Target: next.ID,
+		Message: "Schedule " + next.Name + " updated by " + actor + " (" + next.ShutdownAt + "–" + next.StartAt + ")"})
+	a.sc.Tick(ctx)
+	st, err := a.mobileStatus(ctx)
+	if err != nil {
+		respond(w, 200, object{"ok": true})
+		return
+	}
+	respond(w, 200, st)
 }
 
 func phoneError(err error) string {

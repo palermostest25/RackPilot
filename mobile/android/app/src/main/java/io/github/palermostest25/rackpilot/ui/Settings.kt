@@ -54,6 +54,7 @@ fun SettingsSheet(model: Model, ui: UiState, onDismiss: () -> Unit) {
     val context = LocalContext.current
     var lead by remember { mutableIntStateOf(model.lead) }
     var confirm by remember { mutableStateOf(false) }
+    var showSchedule by remember { mutableStateOf(false) }
     var notifOk by remember {
         mutableStateOf(Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
     }
@@ -61,6 +62,17 @@ fun SettingsSheet(model: Model, ui: UiState, onDismiss: () -> Unit) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp).navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Text("Settings", style = MaterialTheme.typography.titleLarge)
+            val routine = ui.status?.routine
+            if (routine != null && routine.id.isNotBlank()) {
+                Text("Routine", style = MaterialTheme.typography.titleSmall)
+                OutlinedButton(onClick = { showSchedule = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        "Permanent schedule · " +
+                            (if (routine.startEnabled) "${routine.shutdownAt}–${routine.startAt}" else routine.shutdownAt) +
+                            " (${routine.daysSummary()})",
+                    )
+                }
+            }
             Text("Routed to this app", style = MaterialTheme.typography.titleSmall)
             Text(ui.status?.alerts?.description() ?: "Waiting for controller", style = MaterialTheme.typography.bodyMedium)
             Text("An admin can change routing in Phone app → Notifications on the controller. This phone only controls warning timing.", style = MaterialTheme.typography.bodySmall)
@@ -108,6 +120,11 @@ fun SettingsSheet(model: Model, ui: UiState, onDismiss: () -> Unit) {
             ui.status?.version?.let { Text("RackPilot $it · ${ui.status.timezone}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             TextButton(onClick = { confirm = true }, modifier = Modifier.fillMaxWidth()) { Text("Unpair this phone", color = MaterialTheme.colorScheme.error) }
             Spacer(Modifier.height(12.dp).width(1.dp))
+        }
+    }
+    if (showSchedule) {
+        ui.status?.routine?.takeIf { it.id.isNotBlank() }?.let { routine ->
+            ScheduleSheet(model, ui, routine, onDismiss = { showSchedule = false })
         }
     }
     if (confirm) {

@@ -165,3 +165,81 @@ func TestPhoneMovesTonightsShutdown(t *testing.T) {
 	phoneCall(t, b.a, "POST", "routine", tok, object{"action": "delay", "key": key, "minutes": 0}, 409)
 	phoneCall(t, b.a, "POST", "routine", tok, object{"action": "skip", "key": "job:x"}, 400)
 }
+
+func TestPhoneWakeOverridesAndPermanentSchedule(t *testing.T) {
+	b := ownerRig(t)
+	b.call(t, "settings", object{"values": object{"general.base_url": "https://rackpilot.example.invalid:8787"}}, 200)
+	code := b.call(t, "phones", object{"action": "pair"}, 200)["code"]
+	tok := phoneCall(t, b.a, "POST", "pair", "", object{"code": code, "name": "iPhone", "platform": "ios"}, 200)["token"].(string)
+
+	ctx := t.Context()
+	h := model.System{ID: "nas", Name: "NAS", Kind: model.KindLinux, Methods: []model.Method{{Type: "ssh", Roles: []string{"shutdown", "observe"}, Params: map[string]string{"host": "192.0.2.10"}}}}
+	if err := b.a.st.Put(ctx, "system", h.ID, h); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	down := now.Add(3 * time.Hour).Truncate(time.Minute)
+	wake := down.Add(4 * time.Hour)
+	sc := model.Schedule{ID: "night", Name: "Night", Enabled: true, Armed: true, Timezone: "UTC", Days: [7]bool{true, true, true, true, true, true, true},
+		ShutdownAt: down.Format("15:04"), StartAt: wake.Format("15:04"), StartEnabled: true, WarningMin: 10, Targets: model.Targets{Systems: []string{"nas"}}}
+	if err := b.a.st.Put(ctx, "schedule", sc.ID, sc); err != nil {
+		t.Fatal(err)
+	}
+
+	st := phoneCall(t, b.a, "GET", "status", tok, nil, 200)
+	routine := st["routine"].(map[string]any)
+	days := routine["days"].([]any)
+	if len(days) != 7 {
+		t.Fatalf("expected 7 weekday flags, got %v", days)
+	}
+	next := routine["next"].(map[string]any)
+	wakeKey := next["wake_key"].(string)
+	if !strings.HasSuffix(wakeKey, ":startup") {
+		t.Fatalf("bad wake_key: %q", wakeKey)
+	}
+
+	// Move tonight's wake earlier (1 hour before planned), then reset.
+	earlierWake := wake.Add(-time.Hour)
+	st = phoneCall(t, b.a, "POST", "routine", tok, object{"action": "set_wake", "key": wakeKey, "at": earlierWake}, 200)
+	next = st["routine"].(map[string]any)["next"].(map[string]any)
+	gotWake, _ := time.Parse(time.RFC3339, next["wake_at"].(string))
+	if !gotWake.Equal(earlierWake) {
+		t.Fatalf("wake_at = %v, want %v", gotWake, earlierWake)
+	}
+	st = phoneCall(t, b.a, "POST", "routine", tok, object{"action": "reset_wake", "key": wakeKey}, 200)
+	next = st["routine"].(map[string]any)["next"].(map[string]any)
+	gotWake, _ = time.Parse(time.RFC3339, next["wake_at"].(string))
+	if !gotWake.Equal(wake) {
+		t.Fatalf("reset wake_at = %v, want %v", gotWake, wake)
+	}
+	// wake_now is refused while awake.
+	phoneCall(t, b.a, "POST", "routine", tok, object{"action": "wake_now", "key": wakeKey}, 409)
+
+	// Permanent schedule edits validate strictly and preserve Armed/Targets.
+	phoneCall(t, b.a, "POST", "schedule", tok, object{"days": [7]bool{}}, 400)
+	phoneCall(t, b.a, "POST", "schedule", tok, object{"shutdown_at": "22:00", "start_at": "22:00", "start_enabled": true}, 400)
+	phoneCall(t, b.a, "POST", "schedule", tok, object{"shutdown_at": "99:00"}, 400)
+	weekdays := [7]bool{false, true, true, true, true, true, false}
+	st = phoneCall(t, b.a, "POST", "schedule", tok, object{
+		"shutdown_at":   "22:30",
+		"start_at":      "05:45",
+		"start_enabled": true,
+		"days":          weekdays,
+		"warning_min":   15,
+	}, 200)
+	routine = st["routine"].(map[string]any)
+	if routine["shutdown_at"] != "22:30" || routine["start_at"] != "05:45" || routine["armed"] != true || int(routine["warning_min"].(float64)) != 15 {
+		t.Fatalf("permanent schedule not updated: %v", routine)
+	}
+	gotDays := routine["days"].([]any)
+	if gotDays[0] != false || gotDays[1] != true || gotDays[6] != false {
+		t.Fatalf("days not persisted: %v", gotDays)
+	}
+	// Permanent schedule edit is refused while a shutdown job is pending.
+	_, err := b.a.st.DB.ExecContext(ctx, `INSERT INTO jobs(id,kind,occurrence_key,state,dry_run,reason,priority,requested_by,policy_version,created_at,updated_at,not_before,snapshot,plan,summary) VALUES('j_pend','shutdown',?,'pending',1,'test',50,'sched',1,?,?,?,'{"schedule_id":"night"}','{}','')`,
+		next["key"].(string), now.UnixMilli(), now.UnixMilli(), now.Add(5*time.Minute).UnixMilli())
+	if err != nil {
+		t.Fatal(err)
+	}
+	phoneCall(t, b.a, "POST", "schedule", tok, object{"shutdown_at": "22:00"}, 409)
+}

@@ -57,15 +57,21 @@ class LogicTest {
 
     @Test
     fun heroFollowsTheNight() {
-        val base = """"timezone":"Australia/Perth","armed":true,"routine":{"name":"Night","armed":true,"next":{"key":"sched:n:2026-12-19:shutdown","at":"2026-12-19T21:30:00+08:00","planned":"2026-12-19T23:00:00+08:00","wake_at":"2026-12-20T06:00:00+08:00"}}"""
+        val base = """"timezone":"Australia/Perth","armed":true,"routine":{"id":"n","name":"Night","armed":true,"days":[false,true,true,true,true,true,false],"next":{"key":"sched:n:2026-12-19:shutdown","at":"2026-12-19T21:30:00+08:00","planned":"2026-12-19T23:00:00+08:00","wake_key":"sched:n:2026-12-19:startup","wake_at":"2026-12-20T05:30:00+08:00","wake_planned":"2026-12-20T06:00:00+08:00"}}"""
         val now = Instant.parse("2026-12-19T12:00:00Z")
-        val h = status("{$base}").hero(now) as Hero.Scheduled
-        assertTrue(h.early && !h.delayed && !h.warning && !h.dryRun)
+        val decoded = status("{$base}")
+        assertEquals("Weekdays", decoded.routine.daysSummary())
+        val h = decoded.hero(now) as Hero.Scheduled
+        assertTrue(h.early && !h.delayed && !h.warning && !h.dryRun && h.wakeEarly && h.wakeMoved)
         assertEquals("21:30", h.at.clock(perth))
+        assertEquals("sched:n:2026-12-19:startup", h.wakeKey)
+        assertEquals("05:30", h.wake?.clock(perth))
         val warn = status("""{$base,"job":{"id":"j","key":"sched:n:2026-12-19:shutdown","kind":"shutdown","state":"pending","not_before":"2026-12-19T21:30:00.123456789+08:00"}}""").hero(now)
         assertTrue((warn as Hero.Scheduled).warning)
         assertTrue(status("""{$base,"job":{"id":"j","kind":"shutdown","state":"running","total":4,"done":1}}""").hero(now) is Hero.ShuttingDown)
-        assertTrue(status("""{$base,"asleep":{"since":"2026-12-19T23:05:00+08:00","wake_at":"2026-12-20T06:00:00+08:00"}}""").hero(now) is Hero.Asleep)
+        val asleep = status("""{$base,"asleep":{"since":"2026-12-19T23:05:00+08:00","wake_key":"sched:n:2026-12-19:startup","wake_at":"2026-12-20T05:00:00+08:00","wake_planned":"2026-12-20T06:00:00+08:00"}}""").hero(now) as Hero.Asleep
+        assertTrue(asleep.wakeEarly && asleep.wakeMoved)
+        assertEquals("sched:n:2026-12-19:startup", asleep.wakeKey)
         assertTrue(status("""{"routine":{}}""").hero(now) is Hero.NoRoutine)
         val unarmed = status("{" + base.replace("\"armed\":true,\"routine\"", "\"armed\":false,\"routine\"") + "}").hero(now) as Hero.Scheduled
         assertTrue(unarmed.dryRun)

@@ -156,13 +156,25 @@ const (
 	OvPause  = "pause_all"
 	// OvEarly holds an RFC 3339 time that replaces a later planned shutdown.
 	OvEarly = "early"
+	// OvWake holds an RFC 3339 time that replaces a scheduled startup's time.
+	OvWake = "wake"
 )
 
-// maxEarly bounds how far ahead of the planned time a shutdown may be moved.
+// maxEarly bounds how far ahead of the planned time a shutdown or wake may be moved.
 const maxEarly = 12 * time.Hour
 
 func earlyOverride(ctx context.Context, st *store.Store, occKey string) (time.Time, bool) {
 	v, ok := GetOverride(ctx, st, OvEarly, occKey)
+	if !ok {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339, v)
+	return t, err == nil
+}
+
+// WakeOverride returns the overridden wake time for a startup occurrence key, if any.
+func WakeOverride(ctx context.Context, st *store.Store, occKey string) (time.Time, bool) {
+	v, ok := GetOverride(ctx, st, OvWake, occKey)
 	if !ok {
 		return time.Time{}, false
 	}
@@ -272,7 +284,11 @@ func (s *Scheduler) Tick(ctx context.Context) {
 					date := strings.TrimSuffix(strings.TrimPrefix(down.OccurrenceKey, "sched:"+sc.ID+":"), ":shutdown")
 					key := OccKey(sc.ID, date, "startup")
 					pinned[key] = true
-					s.handleStartup(ctx, sc, Occurrence{Date: date, At: *down.Meta.WakeAt, Key: key}, now)
+					wakeAt := *down.Meta.WakeAt
+					if ov, ok := WakeOverride(ctx, s.St, key); ok {
+						wakeAt = ov
+					}
+					s.handleStartup(ctx, sc, Occurrence{Date: date, At: wakeAt, Key: key}, now)
 				}
 			}
 		}
@@ -287,6 +303,9 @@ func (s *Scheduler) Tick(ctx context.Context) {
 				}
 				s.handleShutdown(ctx, sc, o, now, window)
 			} else if !pinned[o.Key] {
+				if ov, ok := WakeOverride(ctx, s.St, o.Key); ok {
+					o.At = ov
+				}
 				s.handleStartup(ctx, sc, o, now)
 			}
 		}
@@ -327,7 +346,13 @@ func (s *Scheduler) handleShutdown(ctx context.Context, sc model.Schedule, o Occ
 	if sc.ActiveSince != nil && at.Before(*sc.ActiveSince) {
 		return // Never catch up a shutdown that predates activation.
 	}
-	if now.Sub(at) > catch || o.wakeAt != nil && (!at.Before(*o.wakeAt) || !now.Before(*o.wakeAt)) {
+	effectiveWake := o.wakeAt
+	if o.wakeAt != nil {
+		if ov, ok := WakeOverride(ctx, s.St, OccKey(sc.ID, o.Date, "startup")); ok {
+			effectiveWake = &ov
+		}
+	}
+	if now.Sub(at) > catch || effectiveWake != nil && (!at.Before(*effectiveWake) || !now.Before(*effectiveWake)) {
 		_ = SetOverride(ctx, s.St, OvMissed, o.Key, now.Format(time.RFC3339), "scheduler")
 		s.Bus.Emit(ctx, events.Event{Severity: model.SevWarning, Category: "schedule.missed", Target: sc.ID, Message: fmt.Sprintf("%s: shutdown due %s was missed (controller not running); skipped instead of running late", sc.Name, at.In(s.Loc()).Format("Mon 15:04"))})
 		return
@@ -374,8 +399,14 @@ func (s *Scheduler) handleStartup(ctx context.Context, sc model.Schedule, o Occu
 	if down == nil || down.State == JobCancelled || down.State == JobPending {
 		return // nothing was shut down
 	}
-	if down.Meta.WakeAt != nil && !down.Meta.WakeAt.Equal(o.At) {
-		return
+	if down.Meta.WakeAt != nil {
+		expected := *down.Meta.WakeAt
+		if ov, ok := WakeOverride(ctx, s.St, o.Key); ok {
+			expected = ov
+		}
+		if !expected.Equal(o.At) {
+			return
+		}
 	}
 	if !down.DryRun && (!sc.Armed || !s.Ex.Armed()) {
 		return // do not consume a live wake key with a dry run
@@ -502,7 +533,13 @@ func (s *Scheduler) Delay(ctx context.Context, occKey string, d, limit time.Dura
 		total = max(next.Sub(o.At).Truncate(time.Minute), 0)
 		clearEarly = true
 	}
-	if o.wakeAt != nil && !o.At.Add(total).Before(*o.wakeAt) {
+	effectiveWake := o.wakeAt
+	if o.wakeAt != nil {
+		if ov, ok := WakeOverride(ctx, s.St, OccKey(o.ScheduleID, o.Date, "startup")); ok {
+			effectiveWake = &ov
+		}
+	}
+	if effectiveWake != nil && !o.At.Add(total).Before(*effectiveWake) {
 		return time.Time{}, fmt.Errorf("%w: shutdown must be before the paired startup", ErrStepState)
 	}
 	if limit > 0 && total > limit {
@@ -609,6 +646,230 @@ func (s *Scheduler) ResetEarly(ctx context.Context, occKey, actor string) error 
 	return nil
 }
 
+func parseStartupKey(occKey string) (scheduleID, date string, ok bool) {
+	if !strings.HasPrefix(occKey, "sched:") || !strings.HasSuffix(occKey, ":startup") {
+		return "", "", false
+	}
+	rest := strings.TrimSuffix(strings.TrimPrefix(occKey, "sched:"), ":startup")
+	i := strings.LastIndex(rest, ":")
+	if i <= 0 {
+		return "", "", false
+	}
+	if _, err := time.Parse("2006-01-02", rest[i+1:]); err != nil {
+		return "", "", false
+	}
+	return rest[:i], rest[i+1:], true
+}
+
+func (s *Scheduler) wakeBaseline(ctx context.Context, sc model.Schedule, date string) (planned time.Time, downAt time.Time, down *Job, err error) {
+	downKey := OccKey(sc.ID, date, "shutdown")
+	down, err = JobByOccurrence(ctx, s.St, downKey)
+	if err != nil {
+		return time.Time{}, time.Time{}, nil, err
+	}
+	if down != nil {
+		if down.State == JobCancelled {
+			return time.Time{}, time.Time{}, nil, fmt.Errorf("%w: tonight's shutdown was skipped", ErrStepState)
+		}
+		downAt = down.NotBefore
+		if down.Meta.WakeAt != nil {
+			return *down.Meta.WakeAt, downAt, down, nil
+		}
+	} else {
+		for _, k := range []string{OvSkip, OvMissed} {
+			if _, ok := GetOverride(ctx, s.St, k, downKey); ok {
+				return time.Time{}, time.Time{}, nil, fmt.Errorf("%w: tonight's shutdown was skipped", ErrStepState)
+			}
+		}
+	}
+	day, err := time.Parse("2006-01-02", date)
+	if err != nil {
+		return time.Time{}, time.Time{}, nil, ErrStepState
+	}
+	var oDown, oUp *Occurrence
+	for _, o := range Occurrences(sc, s.Loc(), day.Add(-36*time.Hour), day.Add(36*time.Hour)) {
+		if o.Key == downKey {
+			oc := o
+			oDown = &oc
+		} else if o.Key == OccKey(sc.ID, date, "startup") {
+			oc := o
+			oUp = &oc
+		}
+	}
+	if oUp == nil || oUp.Skipped != "" {
+		return time.Time{}, time.Time{}, nil, ErrStepState
+	}
+	if down == nil {
+		if oDown == nil || oDown.Skipped != "" {
+			return time.Time{}, time.Time{}, nil, ErrStepState
+		}
+		downAt = oDown.At
+		if v, ok := GetOverride(ctx, s.St, OvDelay, downKey); ok {
+			n, _ := strconv.Atoi(v)
+			downAt = downAt.Add(time.Duration(n) * time.Minute)
+		}
+		if t, ok := earlyOverride(ctx, s.St, downKey); ok && t.Before(downAt) {
+			downAt = t
+		}
+	}
+	return oUp.At, downAt, down, nil
+}
+
+// SetWake moves a scheduled startup occurrence earlier or later (up to 12 hours
+// from its planned time). Works both before shutdown and while asleep.
+func (s *Scheduler) SetWake(ctx context.Context, occKey string, at time.Time, actor string) (time.Time, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	scID, date, ok := parseStartupKey(occKey)
+	if !ok {
+		return time.Time{}, ErrStepState
+	}
+	sc, err := store.Get[model.Schedule](ctx, s.St, store.KindSchedule, scID)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if !sc.Enabled || !sc.StartEnabled {
+		return time.Time{}, fmt.Errorf("%w: automatic wake-up is not enabled", ErrStepState)
+	}
+	if j, err := JobByOccurrence(ctx, s.St, occKey); err != nil {
+		return time.Time{}, err
+	} else if j != nil {
+		return time.Time{}, fmt.Errorf("%w: wake-up already started or finished", ErrStepState)
+	}
+	if _, skip := GetOverride(ctx, s.St, OvSkip, occKey); skip {
+		return time.Time{}, fmt.Errorf("%w: this wake-up is skipped", ErrStepState)
+	}
+	now := s.Now()
+	at = at.Truncate(time.Minute)
+	if !at.After(now) {
+		return time.Time{}, fmt.Errorf("%w: choose a future time", ErrStepState)
+	}
+	planned, downAt, down, err := s.wakeBaseline(ctx, sc, date)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if (down == nil || down.State == JobPending) && !at.After(downAt) {
+		return time.Time{}, fmt.Errorf("%w: wake-up must be after shutdown", ErrStepState)
+	}
+	if at.Sub(planned) > maxEarly || planned.Sub(at) > maxEarly {
+		return time.Time{}, fmt.Errorf("%w: wake-up can move at most %s from the usual time", ErrStepState, maxEarly)
+	}
+	if at.Equal(planned.Truncate(time.Minute)) {
+		if err := ClearOverride(ctx, s.St, OvWake, occKey); err != nil {
+			return time.Time{}, err
+		}
+		s.Bus.Emit(ctx, events.Event{Severity: model.SevNotice, Category: "schedule.wake_reset", Actor: actor, Target: sc.ID, Message: "wake-up " + occKey + " back to its planned time"})
+		return planned, nil
+	}
+	if err := SetOverride(ctx, s.St, OvWake, occKey, at.Format(time.RFC3339), actor); err != nil {
+		return time.Time{}, err
+	}
+	s.Bus.Emit(ctx, events.Event{Severity: model.SevNotice, Category: "schedule.wake_changed", Actor: actor, Target: sc.ID, Message: fmt.Sprintf("wake-up moved to %s by %s", at.In(s.Loc()).Format("Mon 15:04"), actor)})
+	return at, nil
+}
+
+// ResetWake returns an overridden wake-up occurrence to its planned time.
+func (s *Scheduler) ResetWake(ctx context.Context, occKey, actor string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	scID, date, ok := parseStartupKey(occKey)
+	if !ok {
+		return ErrStepState
+	}
+	sc, err := store.Get[model.Schedule](ctx, s.St, store.KindSchedule, scID)
+	if err != nil {
+		return err
+	}
+	if j, err := JobByOccurrence(ctx, s.St, occKey); err != nil {
+		return err
+	} else if j != nil {
+		return fmt.Errorf("%w: wake-up already started or finished", ErrStepState)
+	}
+	planned, downAt, down, err := s.wakeBaseline(ctx, sc, date)
+	if err != nil {
+		return err
+	}
+	if (down == nil || down.State == JobPending) && !planned.After(downAt) {
+		return fmt.Errorf("%w: the usual wake-up time is before shutdown", ErrStepState)
+	}
+	if down != nil && down.State != JobPending && !planned.After(s.Now()) {
+		return fmt.Errorf("%w: the usual wake-up time has already passed", ErrStepState)
+	}
+	if err := ClearOverride(ctx, s.St, OvWake, occKey); err != nil {
+		return err
+	}
+	s.Bus.Emit(ctx, events.Event{Severity: model.SevNotice, Category: "schedule.wake_reset", Actor: actor, Target: sc.ID, Message: "wake-up " + occKey + " back to its planned time"})
+	return nil
+}
+
+// WakeNow immediately starts the paired startup job for an asleep rack,
+// honouring UPS outage suppression and arming rules.
+func (s *Scheduler) WakeNow(ctx context.Context, occKey, actor string) (*Job, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	scID, date, ok := parseStartupKey(occKey)
+	if !ok {
+		return nil, ErrStepState
+	}
+	sc, err := store.Get[model.Schedule](ctx, s.St, store.KindSchedule, scID)
+	if err != nil {
+		return nil, err
+	}
+	if !sc.Enabled {
+		return nil, fmt.Errorf("%w: schedule is disabled", ErrStepState)
+	}
+	if j, err := JobByOccurrence(ctx, s.St, occKey); err != nil {
+		return nil, err
+	} else if j != nil {
+		return nil, fmt.Errorf("%w: wake-up already started or finished", ErrStepState)
+	}
+	if _, skip := GetOverride(ctx, s.St, OvSkip, occKey); skip {
+		return nil, fmt.Errorf("%w: this wake-up is skipped", ErrStepState)
+	}
+	down, err := JobByOccurrence(ctx, s.St, OccKey(sc.ID, date, "shutdown"))
+	if err != nil {
+		return nil, err
+	}
+	if down == nil || down.State == JobCancelled || down.State == JobPending || down.State == JobRunning {
+		return nil, fmt.Errorf("%w: the rack is not asleep", ErrStepState)
+	}
+	full, err := LoadJob(ctx, s.St, down.ID)
+	if err != nil {
+		return nil, err
+	}
+	for _, step := range full.Steps {
+		if !step.Terminal() {
+			return nil, fmt.Errorf("%w: shutdown is still finishing", ErrStepState)
+		}
+	}
+	if !full.DryRun && (!sc.Armed || !s.Ex.Armed()) {
+		return nil, fmt.Errorf("%w: automation is not armed", ErrStepState)
+	}
+	inv, err := LoadInventory(ctx, s.St)
+	if err != nil {
+		return nil, err
+	}
+	wake := pairedStartup(inv, full, s.Ex.Cfg())
+	if s.Suppressed != nil && s.Suppressed(wake.Targets) {
+		return nil, fmt.Errorf("%w: outage handling is active; cannot wake now", ErrStepState)
+	}
+	if len(wake.Targets) == 0 && len(wake.Outlets) == 0 {
+		return nil, fmt.Errorf("%w: nothing to start", ErrStepState)
+	}
+	wake.Reason = "schedule " + sc.Name + " early wake"
+	wake.RequestedBy = actor
+	wake.OccurrenceKey = occKey
+	wake.DryRun = full.DryRun || !sc.Armed
+	wake.Meta.ScheduleHash = scheduleHash(sc)
+	j, err := s.Ex.Create(ctx, wake)
+	if err != nil {
+		return nil, err
+	}
+	_ = SetOverride(ctx, s.St, OvWake, occKey, s.Now().Truncate(time.Second).Format(time.RFC3339), actor)
+	s.Bus.Emit(ctx, events.Event{Severity: model.SevNotice, Category: "schedule.wake_changed", Actor: actor, Target: sc.ID, JobID: j.ID, Message: "early wake-up started by " + actor})
+	return j, nil
+}
+
 // occurrence resolves a shutdown occurrence key to its schedule's occurrence.
 func (s *Scheduler) occurrence(ctx context.Context, occKey string) (Occurrence, error) {
 	rest := strings.TrimSuffix(strings.TrimPrefix(occKey, "sched:"), ":shutdown")
@@ -687,7 +948,13 @@ func NextForSchedules(ctx context.Context, st *store.Store, loc *time.Location, 
 					o.WarnAt = warning
 				}
 			}
-			if o.At.Before(now) || sc.ActiveSince != nil && o.At.Before(*sc.ActiveSince) || o.wakeAt != nil && !o.At.Before(*o.wakeAt) {
+			effectiveWake := o.wakeAt
+			if o.wakeAt != nil {
+				if ov, ok := WakeOverride(ctx, st, OccKey(o.ScheduleID, o.Date, "startup")); ok {
+					effectiveWake = &ov
+				}
+			}
+			if o.At.Before(now) || sc.ActiveSince != nil && o.At.Before(*sc.ActiveSince) || effectiveWake != nil && !o.At.Before(*effectiveWake) {
 				continue
 			}
 			if best == nil || o.At.Before(best.At) {
@@ -717,8 +984,16 @@ func (e *Executor) checkSchedule(ctx context.Context, j *Job, inv *Inventory) er
 		return errors.New("schedule changed, disabled or disarmed since planning")
 	}
 	now := e.Now()
-	if j.Kind == "shutdown" && j.Meta.WakeAt != nil && !now.Before(*j.Meta.WakeAt) {
-		return errors.New("paired startup time has arrived")
+	if j.Kind == "shutdown" && j.Meta.WakeAt != nil {
+		wakeAt := *j.Meta.WakeAt
+		if strings.HasPrefix(j.OccurrenceKey, "sched:") && strings.HasSuffix(j.OccurrenceKey, ":shutdown") {
+			if ov, ok := WakeOverride(ctx, e.St, strings.TrimSuffix(j.OccurrenceKey, ":shutdown")+":startup"); ok {
+				wakeAt = ov
+			}
+		}
+		if !now.Before(wakeAt) {
+			return errors.New("paired startup time has arrived")
+		}
 	}
 	if !ClockSane(now, j.CreatedAt) || (sc.PauseUntil != nil && now.Before(*sc.PauseUntil)) {
 		return errors.New("schedule paused or clock invalid")

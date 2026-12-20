@@ -5,11 +5,29 @@ struct SettingsView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @State private var confirm = false
+    @State private var showSchedule = false
     @State private var allowed = true
 
     var body: some View {
         NavigationStack {
             Form {
+                if let s = model.status, let r = s.routine, !r.id.isEmpty {
+                    Section("Routine") {
+                        Button {
+                            showSchedule = true
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Permanent schedule").foregroundStyle(.primary)
+                                    Text((r.startEnabled ? "\(r.shutdownAt) – \(r.startAt)" : "Shuts down \(r.shutdownAt)") + " · \(r.daysSummary)")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.tertiary)
+                            }
+                        }
+                    }
+                }
                 Section {
                     Text("Routed to this app").font(.headline)
                     Text(model.status?.routes.description ?? "Waiting for controller")
@@ -50,6 +68,11 @@ struct SettingsView: View {
                 }
             } message: {
                 Text("It stops alerts and can no longer change the routine. You can pair again any time.")
+            }
+            .sheet(isPresented: $showSchedule) {
+                if let s = model.status, let r = s.routine, !r.id.isEmpty {
+                    ScheduleSheet(routine: r, zone: s.zone).environmentObject(model)
+                }
             }
             .task {
                 let s = await UNUserNotificationCenter.current().notificationSettings()

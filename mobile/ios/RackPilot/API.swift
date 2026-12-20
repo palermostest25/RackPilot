@@ -107,6 +107,17 @@ struct API {
         return try Status.decode(try await call("POST", "routine", body))
     }
 
+    func schedule(shutdownAt: String, startAt: String, startEnabled: Bool, days: [Bool], warningMin: Int) async throws -> Status {
+        let body: [String: Any] = [
+            "shutdown_at": shutdownAt,
+            "start_at": startAt,
+            "start_enabled": startEnabled,
+            "days": days,
+            "warning_min": warningMin,
+        ]
+        return try Status.decode(try await call("POST", "schedule", body))
+    }
+
     func unpair() async { _ = try? await call("POST", "unpair", [:]) }
 
     /// The certificate a controller presents, for manual pairing. Sends no request body.

@@ -47,7 +47,7 @@ enum Alerts {
             cancel()
         }
         guard status.routes.warning != false, lead > 0,
-              case let .scheduled(key, at, _, wake, _, dryRun) = status.hero, at > now else {
+              case let .scheduled(key, at, _, _, wake, _, _, dryRun) = status.hero, at > now else {
             cancel()
             center.removeDeliveredNotifications(withIdentifiers: [warnID])
             return
@@ -161,7 +161,7 @@ enum Alerts {
     static func handle(action: String, key: String, tag: String) async {
         guard let p = Store.pairing, let cached = Store.lastStatus,
               Store.leadMinutes > 0, cached.routes.warning != false,
-              case let .scheduled(current, at, _, _, _, _) = cached.hero, current == key, at > Date(),
+              case let .scheduled(current, at, _, _, _, _, _, _) = cached.hero, current == key, at > Date(),
               tag == key + "@\(Int(at.timeIntervalSince1970))" else { return }
         do {
             let s = action == skipAction ? try await p.api.routine("skip", key: key) : try await p.api.routine("delay", key: key, minutes: 60)
@@ -171,9 +171,9 @@ enum Alerts {
             let zone = s.zone
             if action == skipAction {
                 var text = "The rack stays on tonight."
-                if case let .scheduled(_, at, _, _, _, _) = s.hero { text += " Next shutdown \(at.day(zone).lowercased()) at \(at.clock(zone))." }
+                if case let .scheduled(_, at, _, _, _, _, _, _) = s.hero { text += " Next shutdown \(at.day(zone).lowercased()) at \(at.clock(zone))." }
                 post("Skipped tonight", text, id: "action-feedback")
-            } else if case let .scheduled(_, at, _, _, _, _) = s.hero {
+            } else if case let .scheduled(_, at, _, _, _, _, _, _) = s.hero {
                 post("Delayed", "The rack now shuts down at \(at.clock(zone)).", id: "action-feedback")
             }
         } catch let e as APIError where e.unauthorized {

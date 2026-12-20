@@ -68,6 +68,16 @@ func TestUpcomingEffectiveSchedule(t *testing.T) {
 			check(now.Add(3*time.Hour), "startup", 10)
 			night.Days[now.Weekday()] = false
 			check(now.Add(3*time.Hour), "startup", 10)
+			// Wake override replaces the pinned wake time in upcoming.
+			wakeKey := engine.OccKey(night.ID, "2030-01-01", "startup")
+			if err := engine.SetOverride(t.Context(), a.st, engine.OvWake, wakeKey, now.Add(9*time.Hour).Format(time.RFC3339), "phone"); err != nil {
+				t.Fatal(err)
+			}
+			wo := check(now.Add(3*time.Hour), "startup", 9)
+			if !wo.Early || wo.Planned == nil || !wo.Planned.Equal(now.Add(10*time.Hour)) {
+				t.Fatalf("wake override metadata missing: %+v", wo)
+			}
+			_ = engine.ClearOverride(t.Context(), a.st, engine.OvWake, wakeKey)
 			night.Days[now.Weekday()] = true
 		} else {
 			check(now, "shutdown", 28)

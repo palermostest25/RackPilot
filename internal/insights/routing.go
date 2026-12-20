@@ -43,7 +43,7 @@ func (s *Service) routeNtfy(ctx context.Context, e events.Event) bool {
 			return true
 		}
 		return s.cfg.AlertDestination(kind, paired, required) == "ntfy"
-	case "schedule.skipped", "schedule.unskipped", "schedule.delayed", "schedule.early", "schedule.early_reset", "job.delayed", "job.advanced", "job.restored", "mobile.applied":
+	case "schedule.skipped", "schedule.unskipped", "schedule.delayed", "schedule.early", "schedule.early_reset", "schedule.wake_changed", "schedule.wake_reset", "schedule.updated", "job.delayed", "job.advanced", "job.restored", "mobile.applied":
 		kind = "changes"
 	case "job.created", "job.started", "job.cancelled":
 		kind = "progress"

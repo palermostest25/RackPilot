@@ -48,11 +48,11 @@ final class AppModel: ObservableObject {
         let json: String
         switch kind {
         case "warning":
-            json = #"{"timezone":"Australia/Perth","version":"v0.5.0","armed":true,"routine":{"name":"Night","armed":true,"next":{"key":"k","at":"\#(at(8))","planned":"\#(at(8))","wake_at":"\#(at(428))"}},"job":{"id":"j","key":"k","kind":"shutdown","state":"pending"},\#(tail)}"#
+            json = #"{"timezone":"Australia/Perth","version":"v0.5.2","armed":true,"routine":{"name":"Night","armed":true,"shutdown_at":"23:00","start_at":"06:00","start_enabled":true,"warning_min":5,"days":[true,true,true,true,true,true,true],"next":{"key":"k","at":"\#(at(8))","planned":"\#(at(8))","wake_key":"w","wake_at":"\#(at(428))","wake_planned":"\#(at(428))"}},"job":{"id":"j","key":"k","kind":"shutdown","state":"pending"},\#(tail)}"#
         case "asleep":
-            json = #"{"timezone":"Australia/Perth","version":"v0.5.0","armed":true,"routine":{"name":"Night","armed":true},"asleep":{"since":"\#(at(-60))","wake_at":"\#(at(360))"},"hosts":[{"id":"nas","name":"TrueNAS","state":"off"},{"id":"pve","name":"proxmox","state":"off"}],"guests":{"running":0,"total":45},"ups":{"name":"powershield","online":true,"charge":100,"runtime_s":9000,"load_w":38},"last":{"id":"j1","kind":"shutdown","state":"completed","finished_at":"\#(at(-60))","total":47,"done":47}}"#
+            json = #"{"timezone":"Australia/Perth","version":"v0.5.2","armed":true,"routine":{"name":"Night","armed":true,"shutdown_at":"23:00","start_at":"06:00","start_enabled":true,"warning_min":5,"days":[true,true,true,true,true,true,true]},"asleep":{"since":"\#(at(-60))","wake_key":"w","wake_at":"\#(at(360))","wake_planned":"\#(at(360))"},"hosts":[{"id":"nas","name":"TrueNAS","state":"off"},{"id":"pve","name":"proxmox","state":"off"}],"guests":{"running":0,"total":45},"ups":{"name":"powershield","online":true,"charge":100,"runtime_s":9000,"load_w":38},"last":{"id":"j1","kind":"shutdown","state":"completed","finished_at":"\#(at(-60))","total":47,"done":47}}"#
         default:
-            json = #"{"timezone":"Australia/Perth","version":"v0.5.0","armed":true,"routine":{"name":"Night","armed":true,"next":{"key":"k","at":"\#(at(95))","planned":"\#(at(215))","wake_at":"\#(at(635))"}},\#(tail)}"#
+            json = #"{"timezone":"Australia/Perth","version":"v0.5.2","armed":true,"routine":{"name":"Night","armed":true,"shutdown_at":"23:00","start_at":"06:00","start_enabled":true,"warning_min":5,"days":[true,true,true,true,true,true,true],"next":{"key":"k","at":"\#(at(95))","planned":"\#(at(215))","wake_key":"w","wake_at":"\#(at(635))","wake_planned":"\#(at(635))"}},\#(tail)}"#
         }
         return try? Status.decode(Data(json.utf8))
     }
@@ -107,6 +107,36 @@ final class AppModel: ObservableObject {
                 error = nil
                 toast = done
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
+            } catch let e as APIError where e.unauthorized {
+                if Store.pairing == p {
+                    Alerts.forget()
+                    paired = false
+                    status = nil
+                    error = e.message
+                }
+            } catch {
+                toast = error.localizedDescription
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
+            }
+            busy = nil
+        }
+    }
+
+    func saveSchedule(shutdownAt: String, startAt: String, startEnabled: Bool, days: [Bool], warningMin: Int, onSuccess: @escaping () -> Void) {
+        guard busy == nil, let p = Store.pairing else { return }
+        busy = "schedule"
+        Task {
+            do {
+                let s = try await p.api.schedule(shutdownAt: shutdownAt, startAt: startAt, startEnabled: startEnabled, days: days, warningMin: warningMin)
+                guard p == Store.pairing else { busy = nil; return }
+                Store.lastStatus = s
+                Alerts.schedule(s)
+                withAnimation(.snappy) { status = s }
+                updated = Date()
+                error = nil
+                toast = "Schedule saved"
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                onSuccess()
             } catch let e as APIError where e.unauthorized {
                 if Store.pairing == p {
                     Alerts.forget()

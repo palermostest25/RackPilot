@@ -59,28 +59,29 @@ func (a *App) upcoming(ctx context.Context, schedules []model.Schedule, now time
 	}
 	rows, err := a.st.DB.QueryContext(ctx, `
 		SELECT k.key, coalesce(j.state,''), coalesce(j.not_before,0), coalesce(json_extract(j.snapshot,'$.wake_at'),''),
-		       sk.key IS NOT NULL, m.key IS NOT NULL, coalesce(d.value,''), coalesce(e.value,'')
+		       sk.key IS NOT NULL, m.key IS NOT NULL, coalesce(d.value,''), coalesce(e.value,''), coalesce(w.value,'')
 		FROM json_each(?) k
 		LEFT JOIN jobs j ON j.occurrence_key=k.key
 		LEFT JOIN overrides sk ON sk.key='skip:'||k.key
 		LEFT JOIN overrides m ON m.key='missed:'||k.key
 		LEFT JOIN overrides d ON d.key='delay:'||k.key
-		LEFT JOIN overrides e ON e.key='early:'||k.key`, string(raw))
+		LEFT JOIN overrides e ON e.key='early:'||k.key
+		LEFT JOIN overrides w ON w.key='wake:'||k.key`, string(raw))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	type status struct {
-		state              string
-		due                int64
-		skip, missed       bool
-		delay, early, wake string
+		state                     string
+		due                       int64
+		skip, missed              bool
+		delay, early, wake, wakeO string
 	}
 	states := make(map[string]status, len(keys))
 	for rows.Next() {
 		var key string
 		var s status
-		if err := rows.Scan(&key, &s.state, &s.due, &s.wake, &s.skip, &s.missed, &s.delay, &s.early); err != nil {
+		if err := rows.Scan(&key, &s.state, &s.due, &s.wake, &s.skip, &s.missed, &s.delay, &s.early, &s.wakeO); err != nil {
 			return nil, err
 		}
 		states[key] = s
@@ -120,8 +121,13 @@ func (a *App) upcoming(ctx context.Context, schedules []model.Schedule, now time
 			if catch == 0 {
 				catch = a.cfg.Int("scheduler.catch_up_min")
 			}
-			if wake, ok := wakeTimes[o.Key]; ok && s.state == "" && o.Skipped == "" && !o.At.Before(wake) {
-				o.Skipped = "no time before startup"
+			if wake, ok := wakeTimes[o.Key]; ok && s.state == "" && o.Skipped == "" {
+				if ov, err := time.Parse(time.RFC3339, states[engine.OccKey(o.ScheduleID, o.Date, "startup")].wakeO); err == nil {
+					wake = ov
+				}
+				if !o.At.Before(wake) {
+					o.Skipped = "no time before startup"
+				}
 			}
 			if s.state == "" && rule.ActiveSince != nil && o.At.Before(*rule.ActiveSince) {
 				o.Skipped = "before activation"
@@ -139,6 +145,13 @@ func (a *App) upcoming(ctx context.Context, schedules []model.Schedule, now time
 				}
 			} else if noWake[o.Key] && o.Skipped == "" {
 				continue
+			}
+			if ov, err := time.Parse(time.RFC3339, s.wakeO); err == nil && s.state == "" && !s.skip {
+				planned := o.At
+				o.At, o.WarnAt = ov, ov
+				if !planned.IsZero() && !o.At.Equal(planned) {
+					o.Planned, o.Early = &planned, o.At.Before(planned)
+				}
 			}
 		}
 		if s.state != "" && s.state != engine.JobPending && s.state != engine.JobCancelled {

@@ -14,6 +14,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -38,6 +39,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.PowerSettingsNew
@@ -123,7 +126,9 @@ fun rememberNow(): Instant {
 fun HomeScreen(model: Model, ui: UiState) {
     val snack = remember { SnackbarHostState() }
     var settings by rememberSaveable { mutableStateOf(false) }
+    var scheduleSheet by rememberSaveable { mutableStateOf(false) }
     var timeSheet by rememberSaveable { mutableStateOf(false) }
+    var wakeSheet by rememberSaveable { mutableStateOf(false) }
     var confirmSkip by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(ui.message) {
         ui.message?.let {
@@ -163,6 +168,7 @@ fun HomeScreen(model: Model, ui: UiState) {
                             status, hero, ui.busy,
                             onNow = { model.act("now", "now", hero.key, done = "Shutting down in a minute") },
                             onTime = { timeSheet = true },
+                            onWakeTime = { wakeSheet = true },
                             onSkip = { confirmSkip = true },
                             onReset = {
                                 if (hero.early) model.act("reset", "reset", hero.key, done = "Back to the usual time")
@@ -170,7 +176,18 @@ fun HomeScreen(model: Model, ui: UiState) {
                             },
                         )
                     }
+                    if (hero is Hero.Asleep && hero.wakeKey != null) {
+                        AsleepControls(
+                            status, hero, ui.busy,
+                            onWakeNow = { model.act("wake_now", "wake_now", hero.wakeKey, done = "Waking up the rack") },
+                            onWakeTime = { wakeSheet = true },
+                            onResetWake = { model.act("reset_wake", "reset_wake", hero.wakeKey, done = "Wake-up back to usual time") },
+                        )
+                    }
                     Tiles(status)
+                    if (status.routine.id.isNotBlank()) {
+                        ScheduleTile(status.routine, enabled = ui.busy == null) { scheduleSheet = true }
+                    }
                     LastRun(status)
                     if (ui.error != null) ErrorNote(ui.error)
                 }
@@ -184,6 +201,33 @@ fun HomeScreen(model: Model, ui: UiState) {
             timeSheet = false
             model.act("set", "set", hero.key, at = at, done = label)
         }
+    }
+    if (wakeSheet && status != null) {
+        val (wakeKey, wakeAt, wakePlanned, after) = when (hero) {
+            is Hero.Asleep -> Quad(hero.wakeKey, hero.wake, hero.wakePlanned, null)
+            is Hero.Scheduled -> Quad(hero.wakeKey, hero.wake, hero.wakePlanned, hero.at)
+            else -> Quad(null, null, null, null)
+        }
+        if (wakeKey != null && wakeAt != null) {
+            WakeSheet(
+                status = status,
+                at = wakeAt,
+                planned = wakePlanned ?: wakeAt,
+                after = after,
+                onDismiss = { wakeSheet = false },
+                onSet = { at, label ->
+                    wakeSheet = false
+                    model.act("set_wake", "set_wake", wakeKey, at = at, done = label)
+                },
+                onReset = {
+                    wakeSheet = false
+                    model.act("reset_wake", "reset_wake", wakeKey, done = "Wake-up back to usual time")
+                },
+            )
+        }
+    }
+    if (scheduleSheet && status != null && status.routine.id.isNotBlank()) {
+        ScheduleSheet(model, ui, status.routine, onDismiss = { scheduleSheet = false })
     }
     if (confirmSkip && hero is Hero.Scheduled) {
         AlertDialog(
@@ -270,7 +314,10 @@ private fun HeroCard(status: Status, hero: Hero, now: Instant) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
                             if (hero.early) Chip("Early")
                             if (hero.delayed) Chip("Delayed")
-                            hero.wake?.let { Chip("Wakes ${it.clock(zone)}") }
+                            hero.wake?.let {
+                                val tag = if (hero.wakeEarly) " · early" else if (hero.wakeDelayed) " · later" else ""
+                                Chip("Wakes ${it.clock(zone)}$tag")
+                            }
                             if (hero.dryRun) Chip("Dry run")
                         }
                         if (hero.dryRun) Text("Automation is not armed, so nothing powers off.", color = soft, style = MaterialTheme.typography.bodySmall)
@@ -291,6 +338,9 @@ private fun HeroCard(status: Status, hero: Hero, now: Instant) {
                         Text("Asleep", color = white, style = MaterialTheme.typography.displayLarge)
                         hero.wake?.let {
                             Text(if (it.isAfter(now)) "Wakes at ${it.clock(zone)} · in ${Duration.between(now, it).human()}" else "Waiting for wake status", color = white, style = MaterialTheme.typography.titleMedium.merge(Tabular))
+                            if (hero.wakeMoved) {
+                                Row(Modifier.padding(top = 4.dp)) { Chip(if (hero.wakeEarly) "Early wake" else "Later wake") }
+                            }
                         }
                         hero.since?.let { Text("Off since ${it.clock(zone)}", color = soft) }
                     }
@@ -362,6 +412,38 @@ private fun SkippedBanner(status: Status, at: String, busy: Boolean, onUndo: () 
     }
 }
 
+private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
+
+@Composable
+private fun AsleepControls(
+    status: Status,
+    hero: Hero.Asleep,
+    busy: String?,
+    onWakeNow: () -> Unit,
+    onWakeTime: () -> Unit,
+    onResetWake: () -> Unit,
+) {
+    val zone = status.zone()
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        HoldButton(
+            label = "Hold to wake up now",
+            busy = busy == "wake_now",
+            enabled = busy == null,
+            icon = Icons.Rounded.WbSunny,
+            tint = Warn,
+            confirmTitle = "Wake up now?",
+            confirmAction = "Wake up",
+            onConfirm = onWakeNow,
+        )
+        if (hero.wake != null) {
+            Action(Icons.Rounded.Schedule, "Change wake time", busy == "set_wake", busy == null, Modifier.fillMaxWidth(), onWakeTime)
+        }
+        AnimatedVisibility(hero.wakeMoved && hero.wakePlanned != null) {
+            Action(Icons.Rounded.Restore, "Back to ${hero.wakePlanned?.clock(zone)}", busy == "reset_wake", busy == null, Modifier.fillMaxWidth(), onResetWake)
+        }
+    }
+}
+
 @Composable
 private fun Controls(
     status: Status,
@@ -369,6 +451,7 @@ private fun Controls(
     busy: String?,
     onNow: () -> Unit,
     onTime: () -> Unit,
+    onWakeTime: () -> Unit,
     onSkip: () -> Unit,
     onReset: () -> Unit,
 ) {
@@ -381,8 +464,47 @@ private fun Controls(
             Action(Icons.Rounded.Schedule, "Change time", busy == "set", busy == null, Modifier.weight(1f), onTime)
             Action(Icons.Rounded.SkipNext, "Skip tonight", busy == "skip", busy == null, Modifier.weight(1f), onSkip)
         }
+        if (hero.wakeKey != null && hero.wake != null) {
+            Action(
+                Icons.Rounded.WbSunny,
+                "Wake time · ${hero.wake.clock(zone)}" + if (hero.wakeMoved) " (custom)" else "",
+                busy == "set_wake",
+                busy == null,
+                Modifier.fillMaxWidth(),
+                onWakeTime,
+            )
+        }
         AnimatedVisibility(hero.early || hero.delayed) {
             Action(Icons.Rounded.Restore, "Back to ${hero.planned?.clock(zone)}", busy == "reset", busy == null, Modifier.fillMaxWidth(), onReset)
+        }
+    }
+}
+
+@Composable
+private fun ScheduleTile(routine: io.github.palermostest25.rackpilot.Routine, enabled: Boolean, onClick: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).clickable(enabled = enabled, onClick = onClick),
+    ) {
+        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.CalendarMonth, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Permanent schedule", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Text(
+                    if (routine.startEnabled) "${routine.shutdownAt} – ${routine.startAt}" else "Shuts down at ${routine.shutdownAt}",
+                    style = MaterialTheme.typography.titleLarge.merge(Tabular),
+                )
+                Text(
+                    routine.daysSummary() + if (routine.warningMin > 0) " · ${routine.warningMin} min warning" else "",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Icon(Icons.Rounded.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -398,7 +520,16 @@ private fun Action(icon: ImageVector, label: String, busy: Boolean, enabled: Boo
 
 /** Press and hold for 1.2 seconds; releasing early cancels. */
 @Composable
-fun HoldButton(label: String, busy: Boolean, enabled: Boolean, onConfirm: () -> Unit) {
+fun HoldButton(
+    label: String,
+    busy: Boolean,
+    enabled: Boolean,
+    icon: ImageVector = Icons.Rounded.PowerSettingsNew,
+    tint: Color = MaterialTheme.colorScheme.error,
+    confirmTitle: String = "Shut down now?",
+    confirmAction: String = "Shut down",
+    onConfirm: () -> Unit,
+) {
     var confirm by remember { mutableStateOf(false) }
     val progress = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
@@ -407,8 +538,8 @@ fun HoldButton(label: String, busy: Boolean, enabled: Boolean, onConfirm: () -> 
     if (confirm) {
         AlertDialog(
             onDismissRequest = { confirm = false },
-            title = { Text("Shut down now?") },
-            confirmButton = { TextButton(enabled = enabled, onClick = { confirm = false; onConfirm() }) { Text("Shut down") } },
+            title = { Text(confirmTitle) },
+            confirmButton = { TextButton(enabled = enabled, onClick = { confirm = false; onConfirm() }) { Text(confirmAction) } },
             dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } },
         )
     }
@@ -419,7 +550,7 @@ fun HoldButton(label: String, busy: Boolean, enabled: Boolean, onConfirm: () -> 
             .height(64.dp)
             .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(shape)
-            .background(MaterialTheme.colorScheme.error.copy(alpha = if (enabled) 0.16f else 0.08f))
+            .background(tint.copy(alpha = if (enabled) 0.16f else 0.08f))
             .semantics { onClick(label = label) { if (enabled) confirm = true; enabled } }
             .pointerInput(enabled) {
                 if (!enabled) return@pointerInput
@@ -440,14 +571,14 @@ fun HoldButton(label: String, busy: Boolean, enabled: Boolean, onConfirm: () -> 
             },
         contentAlignment = Alignment.Center,
     ) {
-        Box(Modifier.fillMaxSize().graphicsLayer { scaleX = progress.value; transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0.5f) }.background(MaterialTheme.colorScheme.error.copy(alpha = 0.85f)))
+        Box(Modifier.fillMaxSize().graphicsLayer { scaleX = progress.value; transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0.5f) }.background(tint.copy(alpha = 0.85f)))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Rounded.PowerSettingsNew, null, tint = if (progress.value > 0.45f) Color.White else MaterialTheme.colorScheme.error)
+            Icon(icon, null, tint = if (progress.value > 0.45f) Color.White else tint)
             Spacer(Modifier.width(10.dp))
             Text(
                 if (busy) "Starting…" else label,
                 style = MaterialTheme.typography.titleMedium,
-                color = if (progress.value > 0.45f) Color.White else MaterialTheme.colorScheme.error,
+                color = if (progress.value > 0.45f) Color.White else tint,
             )
         }
     }

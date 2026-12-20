@@ -3,6 +3,8 @@ import SwiftUI
 struct HomeView: View {
     @EnvironmentObject private var model: AppModel
     @State private var showTime = false
+    @State private var showWake = false
+    @State private var showSchedule = false
     @State private var showSettings = false
     @State private var confirmSkip = false
 
@@ -35,13 +37,48 @@ struct HomeView: View {
                 }
             }
             .sheet(isPresented: $showSettings) { SettingsView().environmentObject(model) }
+            .sheet(isPresented: $showSchedule) {
+                if let s = model.status, let r = s.routine, !r.id.isEmpty {
+                    ScheduleSheet(routine: r, zone: s.zone).environmentObject(model)
+                }
+            }
             .sheet(isPresented: $showTime) {
-                if let s = model.status, case let .scheduled(key, at, planned, wake, _, _) = s.hero {
+                if let s = model.status, case let .scheduled(key, at, planned, _, wake, _, _, _) = s.hero {
                     TimeSheet(zone: s.zone, at: at, planned: planned ?? at, wake: wake) { picked in
                         showTime = false
                         model.act("set", "set", key: key, at: picked, done: "Shutdown set for \(picked.clock(s.zone))")
                     }
                     .presentationDetents([.large])
+                }
+            }
+            .sheet(isPresented: $showWake) {
+                if let s = model.status {
+                    switch s.hero {
+                    case let .asleep(_, wakeKey, wake, wakePlanned):
+                        if let wakeKey, let wake {
+                            WakeSheet(zone: s.zone, at: wake, planned: wakePlanned ?? wake, after: nil) { picked in
+                                showWake = false
+                                model.act("set_wake", "set_wake", key: wakeKey, at: picked, done: "Wake-up set for \(picked.clock(s.zone))")
+                            } reset: {
+                                showWake = false
+                                model.act("reset_wake", "reset_wake", key: wakeKey, done: "Wake-up back to usual time")
+                            }
+                            .presentationDetents([.large])
+                        }
+                    case let .scheduled(_, at, _, wakeKey, wake, wakePlanned, _, _):
+                        if let wakeKey, let wake {
+                            WakeSheet(zone: s.zone, at: wake, planned: wakePlanned ?? wake, after: at) { picked in
+                                showWake = false
+                                model.act("set_wake", "set_wake", key: wakeKey, at: picked, done: "Wake-up set for \(picked.clock(s.zone))")
+                            } reset: {
+                                showWake = false
+                                model.act("reset_wake", "reset_wake", key: wakeKey, done: "Wake-up back to usual time")
+                            }
+                            .presentationDetents([.large])
+                        }
+                    default:
+                        EmptyView()
+                    }
                 }
             }
             .overlay(alignment: .bottom) { toast }
@@ -82,18 +119,52 @@ struct HomeView: View {
                 model.act("unskip", "unskip", key: skipped.key, done: "Tonight's shutdown is back on")
             }
         }
-        if case let .scheduled(key, _, planned, _, _, _) = hero {
-            controls(status, hero: hero, key: key, planned: planned)
+        if case let .scheduled(key, _, planned, wakeKey, wake, wakePlanned, _, _) = hero {
+            controls(status, hero: hero, key: key, planned: planned, wakeKey: wakeKey, wake: wake, wakePlanned: wakePlanned)
+        }
+        if case let .asleep(_, wakeKey, wake, wakePlanned) = hero, let wakeKey {
+            asleepControls(status, wakeKey: wakeKey, wake: wake, wakePlanned: wakePlanned)
         }
         Tiles(status: status)
+        if let r = status.routine, !r.id.isEmpty {
+            ScheduleTile(routine: r, disabled: model.busy != nil) { showSchedule = true }
+        }
         LastRun(status: status)
     }
 
     @ViewBuilder
-    private func controls(_ status: Status, hero: Hero, key: String, planned: Date?) -> some View {
+    private func asleepControls(_ status: Status, wakeKey: String, wake: Date?, wakePlanned: Date?) -> some View {
+        let zone = status.zone
+        let moved = wake != nil && wakePlanned != nil && abs(wake!.timeIntervalSince(wakePlanned!)) > 30
+        VStack(spacing: 10) {
+            HoldButton(
+                title: model.busy == "wake_now" ? "Starting…" : "Hold to wake up now",
+                icon: "sun.max.fill",
+                tint: .warn,
+                confirmTitle: "Wake up now?",
+                confirmAction: "Wake up",
+                enabled: model.busy == nil
+            ) {
+                model.act("wake_now", "wake_now", key: wakeKey, done: "Waking up the rack")
+            }
+            if wake != nil {
+                ActionButton(icon: "clock", title: model.busy == "set_wake" ? "Working…" : "Change wake time", enabled: model.busy == nil) {
+                    showWake = true
+                }
+            }
+            if moved, let wakePlanned {
+                ActionButton(icon: "clock.arrow.circlepath", title: "Back to \(wakePlanned.clock(zone))", enabled: model.busy == nil) {
+                    model.act("reset_wake", "reset_wake", key: wakeKey, done: "Wake-up back to usual time")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func controls(_ status: Status, hero: Hero, key: String, planned: Date?, wakeKey: String?, wake: Date?, wakePlanned: Date?) -> some View {
         let zone = status.zone
         let (early, delayed): (Bool, Bool) = {
-            guard case let .scheduled(_, at, p, _, _, _) = hero, let p else { return (false, false) }
+            guard case let .scheduled(_, at, p, _, _, _, _, _) = hero, let p else { return (false, false) }
             return (at < p.addingTimeInterval(-30), at > p.addingTimeInterval(30))
         }()
         VStack(spacing: 10) {
@@ -103,6 +174,12 @@ struct HomeView: View {
             HStack(spacing: 10) {
                 ActionButton(icon: "clock", title: model.busy == "set" ? "Working…" : "Change time", enabled: model.busy == nil) { showTime = true }
                 ActionButton(icon: "forward.end", title: model.busy == "skip" ? "Working…" : "Skip tonight", enabled: model.busy == nil) { confirmSkip = true }
+            }
+            if wakeKey != nil, let wake {
+                let wakeMoved = wakePlanned.map { abs(wake.timeIntervalSince($0)) > 30 } ?? false
+                ActionButton(icon: "sun.max", title: model.busy == "set_wake" ? "Working…" : "Wake time · \(wake.clock(zone))" + (wakeMoved ? " (custom)" : ""), enabled: model.busy == nil) {
+                    showWake = true
+                }
             }
             if early || delayed, let planned {
                 ActionButton(icon: "clock.arrow.circlepath", title: "Back to \(planned.clock(zone))", enabled: model.busy == nil) {
@@ -132,7 +209,7 @@ struct HeroCard: View {
             if hero.kind == "scheduled" || hero.kind == "asleep" { Stars() }
             VStack(alignment: .leading, spacing: 6) {
                 switch hero {
-                case let .scheduled(_, at, planned, wake, warning, dryRun):
+                case let .scheduled(_, at, planned, _, wake, wakePlanned, warning, dryRun):
                     HStack(spacing: 8) {
                         Image(systemName: warning ? "exclamationmark.triangle.fill" : "moon.fill").foregroundStyle(warning ? Color.white : Color.moon)
                         Text(warning ? "Shutting down soon" : "\(at.day(zone, now: now)) the rack sleeps at").foregroundStyle(.white.opacity(0.75))
@@ -148,7 +225,10 @@ struct HeroCard: View {
                     HStack(spacing: 8) {
                         if let planned, at < planned.addingTimeInterval(-30) { Chip("Early") }
                         if let planned, at > planned.addingTimeInterval(30) { Chip("Delayed") }
-                        if let wake { Chip("Wakes \(wake.clock(zone))") }
+                        if let wake {
+                            let tag = wakePlanned.flatMap { wake < $0.addingTimeInterval(-30) ? " · early" : wake > $0.addingTimeInterval(30) ? " · later" : nil } ?? ""
+                            Chip("Wakes \(wake.clock(zone))\(tag)")
+                        }
                         if dryRun { Chip("Dry run") }
                     }.padding(.top, 6)
                     if dryRun {
@@ -163,11 +243,14 @@ struct HeroCard: View {
                     Text("Starting up").font(.system(size: 40, weight: .semibold, design: .rounded))
                     ProgressView(value: Double(done), total: Double(max(total, 1))).tint(.white)
                     Text("Starting hosts · \(done) of \(total) steps").foregroundStyle(.white.opacity(0.75))
-                case let .asleep(since, wake):
+                case let .asleep(since, _, wake, wakePlanned):
                     Image(systemName: "moon.fill").font(.title2).foregroundStyle(Color.moon)
                     Text("Asleep").font(.system(size: 64, weight: .semibold, design: .rounded))
                     if let wake {
                         Text(wake > now ? "Wakes at \(wake.clock(zone)) · in \(human(wake.timeIntervalSince(now)))" : "Waiting for wake status").font(.headline).monospacedDigit()
+                        if let wakePlanned, abs(wake.timeIntervalSince(wakePlanned)) > 30 {
+                            Chip(wake < wakePlanned ? "Early wake" : "Later wake").padding(.top, 4)
+                        }
                     }
                     if let since { Text("Off since \(since.clock(zone))").foregroundStyle(.white.opacity(0.7)) }
                 case let .needsAttention(summary):
@@ -190,13 +273,44 @@ struct HeroCard: View {
 
     @ViewBuilder private var background: some View {
         switch hero {
-        case let .scheduled(_, _, _, _, warning, _): warning ? Sky.warning : Sky.night
+        case let .scheduled(_, _, _, _, _, _, warning, _): warning ? Sky.warning : Sky.night
         case .shuttingDown: Sky.working
         case .wakingUp: Sky.morning
         case .asleep: Sky.asleep
         case .needsAttention: Sky.trouble
         case .noRoutine: Sky.idle
         }
+    }
+}
+
+struct ScheduleTile: View {
+    var routine: Routine
+    var disabled: Bool
+    var edit: () -> Void
+    var body: some View {
+        Button(action: edit) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("Permanent schedule", systemImage: "calendar.badge.clock")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Text(routine.startEnabled ? "\(routine.shutdownAt) – \(routine.startAt)" : "Shuts down at \(routine.shutdownAt)")
+                        .font(.title3.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(.primary)
+                    Text("\(routine.daysSummary)" + (routine.warningMin > 0 ? " · \(routine.warningMin) min warning" : ""))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.background, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
     }
 }
 
@@ -212,6 +326,10 @@ struct Chip: View {
 /// Press and hold for 1.2 seconds; letting go early cancels.
 struct HoldButton: View {
     var title: String
+    var icon: String = "power"
+    var tint: Color = .bad
+    var confirmTitle: String = "Shut down now?"
+    var confirmAction: String = "Shut down"
     var enabled: Bool
     var action: () -> Void
     @State private var progress: CGFloat = 0
@@ -220,13 +338,13 @@ struct HoldButton: View {
 
     var body: some View {
         ZStack(alignment: .leading) {
-            RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color.bad.opacity(enabled ? 0.16 : 0.08))
+            RoundedRectangle(cornerRadius: 20, style: .continuous).fill(tint.opacity(enabled ? 0.16 : 0.08))
             GeometryReader { g in
-                RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color.bad.opacity(0.9)).frame(width: g.size.width * progress)
+                RoundedRectangle(cornerRadius: 20, style: .continuous).fill(tint.opacity(0.9)).frame(width: g.size.width * progress)
             }
-            Label(title, systemImage: "power")
+            Label(title, systemImage: icon)
                 .font(.headline)
-                .foregroundStyle(progress > 0.45 ? Color.white : Color.bad)
+                .foregroundStyle(progress > 0.45 ? Color.white : tint)
                 .frame(maxWidth: .infinity)
         }
         .frame(height: 64)
@@ -247,11 +365,11 @@ struct HoldButton: View {
         }
         .disabled(!enabled)
         .sensoryFeedback(.impact(weight: .medium), trigger: holding) { _, new in new }
-        .accessibilityLabel("Shut down now")
+        .accessibilityLabel(confirmAction)
         .accessibilityHint("Opens a confirmation dialog")
         .accessibilityAction { if enabled { confirm = true } }
-        .confirmationDialog("Shut down now?", isPresented: $confirm, titleVisibility: .visible) {
-            Button("Shut down", role: .destructive) { if enabled { action() } }
+        .confirmationDialog(confirmTitle, isPresented: $confirm, titleVisibility: .visible) {
+            Button(confirmAction, role: tint == .bad ? .destructive : nil) { if enabled { action() } }
         }
     }
 }

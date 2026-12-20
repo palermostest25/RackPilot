@@ -5,7 +5,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -42,7 +44,9 @@ data class Occurrence(
     val key: String,
     val at: String,
     val planned: String? = null,
+    @SerialName("wake_key") val wakeKey: String? = null,
     @SerialName("wake_at") val wakeAt: String? = null,
+    @SerialName("wake_planned") val wakePlanned: String? = null,
 )
 
 @Serializable
@@ -54,9 +58,22 @@ data class Routine(
     @SerialName("start_at") val startAt: String = "",
     @SerialName("start_enabled") val startEnabled: Boolean = false,
     @SerialName("warning_min") val warningMin: Int = 0,
+    val days: List<Boolean> = emptyList(),
     val next: Occurrence? = null,
     val skipped: List<Occurrence> = emptyList(),
-)
+) {
+    fun activeDays(): List<Boolean> = if (days.size == 7) days else List(7) { true }
+
+    fun daysSummary(): String {
+        val d = activeDays()
+        if (d.all { it }) return "Every day"
+        if (!d[0] && d[1] && d[2] && d[3] && d[4] && d[5] && !d[6]) return "Weekdays"
+        if (d[0] && !d[1] && !d[2] && !d[3] && !d[4] && !d[5] && d[6]) return "Weekends"
+        val order = listOf(1 to "Mon", 2 to "Tue", 3 to "Wed", 4 to "Thu", 5 to "Fri", 6 to "Sat", 0 to "Sun")
+        val names = order.mapNotNull { (idx, name) -> if (d[idx]) name else null }
+        return names.joinToString(", ").ifEmpty { "No days" }
+    }
+}
 
 @Serializable
 data class JobInfo(
@@ -74,7 +91,12 @@ data class JobInfo(
 )
 
 @Serializable
-data class Asleep(val since: String = "", @SerialName("wake_at") val wakeAt: String? = null)
+data class Asleep(
+    val since: String = "",
+    @SerialName("wake_key") val wakeKey: String? = null,
+    @SerialName("wake_at") val wakeAt: String? = null,
+    @SerialName("wake_planned") val wakePlanned: String? = null,
+)
 
 @Serializable
 data class Host(val id: String, val name: String, val state: String)
@@ -256,6 +278,17 @@ class Api(private val base: String, private val token: String?, pin: String?) {
             if (minutes != null) put("minutes", minutes)
         }
         return decode(call("POST", "routine", body))
+    }
+
+    suspend fun schedule(shutdownAt: String, startAt: String, startEnabled: Boolean, days: List<Boolean>, warningMin: Int): Status {
+        val body = buildJsonObject {
+            put("shutdown_at", shutdownAt)
+            put("start_at", startAt)
+            put("start_enabled", startEnabled)
+            put("days", JsonArray(days.map { JsonPrimitive(it) }))
+            put("warning_min", warningMin)
+        }
+        return decode(call("POST", "schedule", body))
     }
 
     suspend fun unpair() {

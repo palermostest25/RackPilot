@@ -21,15 +21,23 @@ final class LogicTests: XCTestCase {
     private func status(_ s: String) throws -> Status { try Status.decode(Data(s.utf8)) }
 
     func testHeroFollowsTheNight() throws {
-        let base = #""timezone":"Australia/Perth","armed":true,"routine":{"name":"Night","armed":true,"next":{"key":"k","at":"2026-12-19T21:30:00+08:00","planned":"2026-12-19T23:00:00+08:00","wake_at":"2026-12-20T06:00:00+08:00"}}"#
-        guard case let .scheduled(_, at, planned, wake, warning, dry) = try status("{\(base)}").hero else { return XCTFail() }
+        let base = #""timezone":"Australia/Perth","armed":true,"routine":{"id":"night","name":"Night","armed":true,"days":[false,true,true,true,true,true,false],"next":{"key":"k","at":"2026-12-19T21:30:00+08:00","planned":"2026-12-19T23:00:00+08:00","wake_key":"wk","wake_at":"2026-12-20T05:30:00+08:00","wake_planned":"2026-12-20T06:00:00+08:00"}}"#
+        let decoded = try status("{\(base)}")
+        XCTAssertEqual(decoded.routine?.daysSummary, "Weekdays")
+        guard case let .scheduled(_, at, planned, wakeKey, wake, wakePlanned, warning, dry) = decoded.hero else { return XCTFail() }
         XCTAssertEqual(at.clock(perth), "21:30")
         XCTAssertEqual(planned?.clock(perth), "23:00")
-        XCTAssertEqual(wake?.clock(perth), "06:00")
+        XCTAssertEqual(wakeKey, "wk")
+        XCTAssertEqual(wake?.clock(perth), "05:30")
+        XCTAssertEqual(wakePlanned?.clock(perth), "06:00")
         XCTAssertFalse(warning || dry)
         XCTAssertEqual(try status(#"{\#(base),"job":{"id":"j","key":"k","kind":"shutdown","state":"pending"}}"#).hero.kind, "warning")
         XCTAssertEqual(try status(#"{\#(base),"job":{"id":"j","kind":"shutdown","state":"running","total":4,"done":1}}"#).hero.kind, "running")
-        XCTAssertEqual(try status(#"{\#(base),"asleep":{"since":"2026-12-19T23:05:00+08:00"}}"#).hero.kind, "asleep")
+        let asleepStatus = try status(#"{\#(base),"asleep":{"since":"2026-12-19T23:05:00+08:00","wake_key":"wk","wake_at":"2026-12-20T05:00:00+08:00","wake_planned":"2026-12-20T06:00:00+08:00"}}"#)
+        guard case let .asleep(_, aKey, aWake, aPlanned) = asleepStatus.hero else { return XCTFail() }
+        XCTAssertEqual(aKey, "wk")
+        XCTAssertEqual(aWake?.clock(perth), "05:00")
+        XCTAssertEqual(aPlanned?.clock(perth), "06:00")
         XCTAssertEqual(try status(#"{"routine":{}}"#).hero, .noRoutine)
         // A cached status survives a round trip through storage.
         let s = try status(#"{\#(base),"ups":{"runtime_s":2460,"load_w":231}}"#)

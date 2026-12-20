@@ -15,14 +15,28 @@ sealed interface Hero {
         val wake: Instant?,
         val warning: Boolean,
         val dryRun: Boolean,
+        val wakeKey: String? = null,
+        val wakePlanned: Instant? = null,
     ) : Hero {
         val early get() = planned != null && at.isBefore(planned.minusSeconds(30))
         val delayed get() = planned != null && at.isAfter(planned.plusSeconds(30))
+        val wakeEarly get() = wake != null && wakePlanned != null && wake.isBefore(wakePlanned.minusSeconds(30))
+        val wakeDelayed get() = wake != null && wakePlanned != null && wake.isAfter(wakePlanned.plusSeconds(30))
+        val wakeMoved get() = wakeEarly || wakeDelayed
     }
 
     data class ShuttingDown(val done: Int, val total: Int, val dryRun: Boolean) : Hero
     data class WakingUp(val done: Int, val total: Int, val at: Instant?) : Hero
-    data class Asleep(val since: Instant?, val wake: Instant?) : Hero
+    data class Asleep(
+        val since: Instant?,
+        val wake: Instant?,
+        val wakeKey: String? = null,
+        val wakePlanned: Instant? = null,
+    ) : Hero {
+        val wakeEarly get() = wake != null && wakePlanned != null && wake.isBefore(wakePlanned.minusSeconds(30))
+        val wakeDelayed get() = wake != null && wakePlanned != null && wake.isAfter(wakePlanned.plusSeconds(30))
+        val wakeMoved get() = wakeEarly || wakeDelayed
+    }
     data class NeedsAttention(val summary: String) : Hero
     data object NoRoutine : Hero
 }
@@ -36,11 +50,11 @@ fun Status.hero(now: Instant = Instant.now()): Hero {
             j.kind == "startup" -> return Hero.WakingUp(j.done, j.total, instant(j.notBefore))
         }
     }
-    asleep?.let { return Hero.Asleep(instant(it.since), instant(it.wakeAt)) }
+    asleep?.let { return Hero.Asleep(instant(it.since), instant(it.wakeAt), it.wakeKey, instant(it.wakePlanned)) }
     val next = routine.next ?: return Hero.NoRoutine
     val at = instant(next.at) ?: return Hero.NoRoutine
     val warning = j != null && j.kind == "shutdown" && j.state == "pending" && j.key == next.key
-    return Hero.Scheduled(next.key, at, instant(next.planned), instant(next.wakeAt), warning, (j?.dryRun ?: false) || !routine.armed || !armed)
+    return Hero.Scheduled(next.key, at, instant(next.planned), instant(next.wakeAt), warning, (j?.dryRun ?: false) || !routine.armed || !armed, next.wakeKey, instant(next.wakePlanned))
 }
 
 /** Tonight's shutdown skipped by the owner, if any (shown with Undo). */

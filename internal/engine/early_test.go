@@ -183,3 +183,138 @@ func TestUnskipOnlyBeforeWarning(t *testing.T) {
 		t.Fatal("lifted an outage suppression")
 	}
 }
+
+func waitWithClock(r *rig, id string, start time.Time, setNow func(time.Time)) *Job {
+	stop := make(chan struct{})
+	go func() {
+		at := start
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(5 * time.Millisecond):
+				at = at.Add(time.Second)
+				setNow(at)
+			}
+		}
+	}()
+	defer close(stop)
+	return r.waitJob(id, JobCompleted, JobFailed, JobBlocked)
+}
+
+func TestWakeSetResetAndEarlyFire(t *testing.T) {
+	perth, _ := time.LoadLocation("Australia/Perth")
+	now := time.Date(2026, 12, 17, 21, 0, 0, 0, perth)
+	r, s, setNow := schedRig(t, now)
+	ctx := context.Background()
+	downKey := OccKey("s1", "2026-12-17", "shutdown")
+	upKey := OccKey("s1", "2026-12-17", "startup")
+
+	// Reject invalid wake times: before shutdown, in the past, or >12h off.
+	for name, at := range map[string]time.Time{
+		"in past":         now.Add(-time.Hour),
+		"before shutdown": time.Date(2026, 12, 17, 22, 30, 0, 0, perth),
+		"too far later":   time.Date(2026, 12, 18, 20, 0, 0, 0, perth),
+	} {
+		if _, err := s.SetWake(ctx, upKey, at, "phone"); !errors.Is(err, ErrStepState) {
+			t.Fatalf("%s accepted: %v", name, err)
+		}
+	}
+	if _, err := s.WakeNow(ctx, upKey, "phone"); !errors.Is(err, ErrStepState) {
+		t.Fatalf("WakeNow accepted while awake: %v", err)
+	}
+
+	// Move tonight's wake earlier (05:30 instead of 07:00) before shutdown runs.
+	earlyWake := time.Date(2026, 12, 18, 5, 30, 0, 0, perth)
+	got, err := s.SetWake(ctx, upKey, earlyWake, "phone")
+	if err != nil || !got.Equal(earlyWake) {
+		t.Fatalf("SetWake early: %v %v", got, err)
+	}
+	// Resetting back to planned works before shutdown.
+	if err := s.ResetWake(ctx, upKey, "phone"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := WakeOverride(ctx, r.st, upKey); ok {
+		t.Fatal("wake override still present after reset")
+	}
+	// Move wake earlier again and let shutdown run at 23:00.
+	if _, err := s.SetWake(ctx, upKey, earlyWake, "phone"); err != nil {
+		t.Fatal(err)
+	}
+	setNow(time.Date(2026, 12, 17, 22, 35, 0, 0, perth))
+	s.Tick(ctx)
+	down, _ := JobByOccurrence(ctx, r.st, downKey)
+	if down == nil {
+		t.Fatal("shutdown job not created")
+	}
+	setNow(time.Date(2026, 12, 17, 23, 0, 0, 0, perth))
+	r.ex.Poke(down.ID)
+	r.waitJob(down.ID, JobCompleted)
+
+	// While asleep: nothing fires at 05:29, startup fires at 05:30 (not 07:00).
+	setNow(time.Date(2026, 12, 18, 5, 29, 0, 0, perth))
+	s.Tick(ctx)
+	if j, _ := JobByOccurrence(ctx, r.st, upKey); j != nil {
+		t.Fatal("startup fired before overridden wake time")
+	}
+	setNow(earlyWake)
+	s.Tick(ctx)
+	up, _ := JobByOccurrence(ctx, r.st, upKey)
+	if up == nil {
+		t.Fatal("startup did not start at early wake")
+	}
+	waitWithClock(r, up.ID, earlyWake, setNow)
+	// Original 07:00 wake must not create a duplicate job, and further wake edits are refused.
+	setNow(time.Date(2026, 12, 18, 7, 0, 0, 0, perth))
+	s.Tick(ctx)
+	if _, err := s.SetWake(ctx, upKey, time.Date(2026, 12, 18, 8, 0, 0, 0, perth), "phone"); !errors.Is(err, ErrStepState) {
+		t.Fatalf("SetWake accepted after startup completed: %v", err)
+	}
+}
+
+func TestWakeNowHonoursOutageAndArming(t *testing.T) {
+	perth, _ := time.LoadLocation("Australia/Perth")
+	now := time.Date(2026, 12, 17, 22, 35, 0, 0, perth)
+	r, s, setNow := schedRig(t, now)
+	ctx := context.Background()
+	downKey := OccKey("s1", "2026-12-17", "shutdown")
+	upKey := OccKey("s1", "2026-12-17", "startup")
+
+	s.Tick(ctx)
+	down, _ := JobByOccurrence(ctx, r.st, downKey)
+	if down == nil {
+		t.Fatal("shutdown job not created")
+	}
+	setNow(time.Date(2026, 12, 17, 23, 0, 0, 0, perth))
+	r.ex.Poke(down.ID)
+	r.waitJob(down.ID, JobCompleted)
+
+	// Outage handling active must block WakeNow.
+	setNow(time.Date(2026, 12, 18, 4, 30, 0, 0, perth))
+	suppressed := true
+	s.Suppressed = func([]string) bool { return suppressed }
+	if _, err := s.WakeNow(ctx, upKey, "phone"); !errors.Is(err, ErrStepState) {
+		t.Fatalf("WakeNow allowed during outage: %v", err)
+	}
+	if j, _ := JobByOccurrence(ctx, r.st, upKey); j != nil {
+		t.Fatal("startup job created while outage suppressed")
+	}
+	suppressed = false
+
+	// Disarmed master switch must block WakeNow for a live shutdown.
+	r.armed = false
+	if _, err := s.WakeNow(ctx, upKey, "phone"); !errors.Is(err, ErrStepState) {
+		t.Fatalf("WakeNow allowed while disarmed: %v", err)
+	}
+	r.armed = true
+
+	// Normal WakeNow succeeds immediately and prevents a second wake.
+	j, err := s.WakeNow(ctx, upKey, "phone")
+	if err != nil || j == nil {
+		t.Fatalf("WakeNow failed: %v %v", j, err)
+	}
+	waitWithClock(r, j.ID, time.Date(2026, 12, 18, 4, 30, 0, 0, perth), setNow)
+	if _, err := s.WakeNow(ctx, upKey, "phone"); !errors.Is(err, ErrStepState) {
+		t.Fatalf("duplicate WakeNow accepted: %v", err)
+	}
+}

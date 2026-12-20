@@ -74,8 +74,8 @@ export function Phones({ data, refresh }: Props) {
           )}
         </div>
         <p>
-          Change tonight’s shutdown time, delay or skip it. The usual morning
-          start stays in place.
+          Change tonight’s shutdown or wake-up time, wake early, skip a night,
+          or edit the permanent schedule.
         </p>
         <div className="row">
           <a

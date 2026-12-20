@@ -106,6 +106,33 @@ class Model(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun saveSchedule(shutdownAt: String, startAt: String, startEnabled: Boolean, days: List<Boolean>, warningMin: Int, onSuccess: () -> Unit) {
+        if (_ui.value.busy != null) return
+        val p = store.pairing ?: return
+        viewModelScope.launch {
+            _ui.update { it.copy(busy = "schedule") }
+            try {
+                val s = Alerts.requests.withLock {
+                    if (store.pairing != p) return@launch
+                    val response = p.api().schedule(shutdownAt, startAt, startEnabled, days, warningMin)
+                    if (store.pairing != p) return@launch
+                    store.lastStatus = response
+                    Alerts.schedule(getApplication(), response, store)
+                    response
+                }
+                _ui.update { it.copy(status = s, updated = Instant.now(), busy = null, error = null, message = "Schedule saved") }
+                onSuccess()
+            } catch (e: ApiException) {
+                if (store.pairing != p) return@launch
+                if (e.unauthorized) {
+                    store.pairing = null
+                    Alerts.stopAll(getApplication())
+                    _ui.value = UiState(error = e.message)
+                } else _ui.update { it.copy(busy = null, message = e.message) }
+            }
+        }
+    }
+
     fun consumeMessage() = _ui.update { it.copy(message = null) }
 
     fun pair(link: PairLink, trusted: Boolean = false) {

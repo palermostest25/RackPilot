@@ -3,7 +3,9 @@
 The RackPilot app for iPhone and Android shows tonight's routine and lets you change it from bed:
 
 - **Hold to shut down now.** The rack shuts down one minute later (so the selected warning channel still fires).
-- **Change time.** Pick any time. Earlier than usual shuts down early, later than usual delays. The morning start stays at its usual time.
+- **Change time.** Pick any shutdown time. Earlier than usual shuts down early, later than usual delays.
+- **Wake up early or change wake time.** While the rack is asleep, hold to wake it up immediately or pick an earlier/later wake-up time (and reset back to the usual morning start). You can also adjust tonight's wake-up time before going to bed.
+- **Permanent schedule.** Edit the usual shutdown time, wake-up time, automatic wake toggle, days of the week, and warning lead right from the app.
 - **Skip tonight**, with **Undo** until the warning period starts.
 - **Back to 23:00** (your usual time) after an early or delayed change.
 - An **alert before shutdown** (default 10 minutes, set in the app) with **Delay 1 hour** and **Skip tonight** buttons.
@@ -29,6 +31,6 @@ The QR code and pairing link carry the SHA-256 of the controller's TLS certifica
 ## Security
 
 - The phone gets a random token. RackPilot stores only its SHA-256 hash. The phone keeps it in the iOS Keychain or under an Android Keystore key.
-- A paired phone can read the routine and move, delay or skip tonight's shutdown. It cannot arm, change settings, run other plans or see credentials.
+- A paired phone can read the routine, adjust tonight's shutdown or wake-up time (including waking an asleep rack early, subject to UPS outage and arming checks), and update the permanent schedule times/days. It cannot arm, change targets/outlets, run arbitrary plans or see credentials.
 - **Unpair** a phone in **Phone app**. It stops working immediately.
 - The app talks to the controller directly on your network or VPN. There is no cloud service and no push server. Alerts are scheduled on the phone and refreshed in the background (Android: every 15 minutes; iPhone: when iOS allows background refresh, and every time you open the app).
