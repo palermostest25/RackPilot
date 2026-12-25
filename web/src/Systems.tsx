@@ -5,6 +5,7 @@ import {admin,operator,api,type Props} from './shared'
 import {Action,Badge,fields,options,Choices,Form,Remove,save,when,Warnings} from './ui'
 import {Manual} from './Activity'
 import {StartupGuidance} from './Guidance'
+import {ThermalPanel,ThermalSetup} from './Thermal'
 const kinds=['linux','windows','macos','proxmox_node','guest','truenas','nas','appliance','server','pikvm','wol_only','network','manual']
 const integrations=['redfish','ipmi','pikvm_atx','proxmox_node','truenas','kemp']
 const methods=[...integrations,'arduino_relay','proxmox_guest','agent','wol','probe','manual']
@@ -89,7 +90,7 @@ function Detail({data,refresh,x}:Props&{x:any}){
  {x.methods?.map((m:any,i:number)=><div key={i}>{m.type} · {m.roles?.join(', ')} · {m.commissioned?'commissioned':'uncommissioned'}</div>)}
  {operator(data)&&!!x.methods?.length&&<Action run={async()=>{set(await api('test',{id:x.id}));refresh()}}>Test connection</Action>}
  {result?.map((r:any,i:number)=><div key={i}><Badge value={r.ok?'success':'failed'}/> {r.message} {r.identity} {r.version}{r.capabilities?.map((c:any,n:number)=><div key={n}>{c.name} · {c.supported?'supported':'unavailable'} · {c.detail}</div>)}{r.warnings?.join(' · ')}</div>)}
- <StartupGuidance system={x}/><strong>Recent actions</strong>{history.slice(0,5).map((s:any,i:number)=><div key={i}>{when(s.updated_at)} · {s.action} · {s.state} {s.last_error}</div>)}{!history.length&&<small>No recorded actions</small>}</div></details>
+ <ThermalPanel data={data} system={x}/><StartupGuidance system={x}/><strong>Recent actions</strong>{history.slice(0,5).map((s:any,i:number)=><div key={i}>{when(s.updated_at)} · {s.action} · {s.state} {s.last_error}</div>)}{!history.length&&<small>No recorded actions</small>}</div></details>
 }
 export default function Systems(p:Props){
  const {data,refresh}=p
@@ -110,6 +111,7 @@ export default function Systems(p:Props){
  <td>{systems?<><Detail {...p} x={x}/><small>{x.kind} · {x.host||x.os||'No host'}</small></>:x.name}</td>
  {systems?<><td><Badge value={currentState(data,x.id)}/></td><td>{name('sites',x.site_id)}<br/><small>{name('domains',x.domain_id)}</small></td><td>{x.always_on||x.control_plane?'Protected':x.maintenance?'Maintenance':x.schedule_excluded?'Excluded':Date.parse(x.paused_until)>Date.now()?'Paused':'Managed'}</td></>:<td>{[x.description,x.timezone,x.type,x.endpoint,x.status,x.last_error].filter(Boolean).join(' · ')}</td>}
  {admin(data)&&<td><button className="small" onClick={()=>edit(x)}>Edit</button></td>}</tr>)}</tbody></table>}</section>
+ {kind==='integration'&&admin(data)&&!data.demo&&<ThermalSetup data={data}/>}
  {systems&&<><Warnings data={data}/><section className="card"><h2>Startup dependencies</h2><small>Prerequisites start first and shut down last.</small>{rows.map((x:any)=><div className="row item" key={x.id}>{[...new Set<string>([...(x.depends_on||[]),x.parent_id].filter(Boolean))].map(id=><span className="badge" key={id}>{name('systems',id)}</span>)}{!x.depends_on?.length&&!x.parent_id&&<small>Independent</small>}<ArrowRight size={15}/><strong>{x.name}</strong></div>)}</section></>}
  </div>
 }

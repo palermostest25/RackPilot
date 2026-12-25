@@ -27,6 +27,7 @@ import (
 	"github.com/palermostest25/RackPilot/internal/secrets"
 	"github.com/palermostest25/RackPilot/internal/settings"
 	"github.com/palermostest25/RackPilot/internal/store"
+	"github.com/palermostest25/RackPilot/internal/thermal"
 )
 
 type Options struct {
@@ -116,6 +117,8 @@ func New(parent context.Context, st *store.Store, v *secrets.Vault, opt Options)
 	}
 	a.insights = insights.New(st, v, a.bus, cfg, a.sc, opt.Demo)
 	a.insights.Register(a.mux)
+	th := thermal.New(parent, st, v, opt.Demo)
+	th.Register(a.mux)
 	a.registerMobile()
 	ctx, cancel := context.WithCancel(parent)
 	a.cancel = cancel
@@ -125,7 +128,7 @@ func New(parent context.Context, st *store.Store, v *secrets.Vault, opt Options)
 		ex.Wait()
 		return nil, err
 	}
-	for _, fn := range []func(context.Context){a.power.Run, a.insights.Run, a.sc.Run, a.observe, a.maintenance} {
+	for _, fn := range []func(context.Context){a.power.Run, a.insights.Run, th.Run, a.sc.Run, a.observe, a.maintenance} {
 		a.wg.Go(func() { fn(ctx) })
 	}
 	a.audit("controller.started", "controller", "Controller started and journal checked")

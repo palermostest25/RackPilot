@@ -25,6 +25,7 @@ This file is for coding agents and contributors. RackPilot controls real power. 
 | `internal/power` | NUT polling, power domains, outlets, outage orchestration |
 | `internal/fleet` | Agent enrollment and the agent adapter |
 | `internal/insights` | Energy reports, tariffs, notifications, phone actions |
+| `internal/thermal` | Temperatures and fans from Rack Fan Control. Display only: the engine must never import it |
 | `internal/server` | HTTP API, auth, sessions, config, backups |
 | `internal/store`, `internal/secrets`, `internal/settings` | SQLite, vault and schema-driven settings |
 | `web/` | React + Vite UI (embedded at build time), Playwright tests in `web/e2e` |

@@ -111,12 +111,12 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(w, 403, "insufficient permissions")
 			return
 		}
-		if write && !a.demo && time.Now().Unix()-u.reauth > int64(a.cfg.Int("auth.reauth_min"))*60 && (slices.Contains([]string{"user", "backup", "restore", "import", "settings", "save", "delete", "routine", "test-run", "phones"}, p) || strings.HasPrefix(p, "power/") || strings.HasPrefix(p, "fleet/")) {
+		if write && !a.demo && time.Now().Unix()-u.reauth > int64(a.cfg.Int("auth.reauth_min"))*60 && (slices.Contains([]string{"user", "backup", "restore", "import", "settings", "save", "delete", "routine", "test-run", "phones"}, p) || strings.HasPrefix(p, "power/") || strings.HasPrefix(p, "fleet/") || strings.HasPrefix(p, "thermal/")) {
 			fail(w, 428, "confirm your password")
 			return
 		}
 	}
-	if strings.HasPrefix(p, "fleet/") || strings.HasPrefix(p, "power/") || strings.HasPrefix(p, "insights/") {
+	if strings.HasPrefix(p, "fleet/") || strings.HasPrefix(p, "power/") || strings.HasPrefix(p, "insights/") || strings.HasPrefix(p, "thermal/") {
 		a.mux.ServeHTTP(w, r)
 		return
 	}

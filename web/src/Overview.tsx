@@ -5,6 +5,7 @@ import {api,admin,type Props} from './shared'
 import {Badge,Warnings,when} from './ui'
 import {Events} from './Activity'
 import {Timeline} from './Schedules'
+import {ThermalCard} from './Thermal'
 function Meter({label,value,note,icon:Icon,pct}:{label:string,value:string,note:string,icon:typeof Zap,pct?:number}){
  return <div className="card meter"><div className="between"><span className="muted">{label}</span><Icon size={19}/></div><div className="stat">{value}</div><small>{note}</small>{pct!==undefined&&<div className="track"><div style={{width:Math.min(100,Math.max(0,pct))+'%'}}/></div>}</div>
 }
@@ -42,5 +43,6 @@ export default function Overview({data:d}:Props){
  {s?<><div><div className="row"><strong>{s.name}</strong><span className="badge">{s.armed&&d.settings['automation.armed']?'Live':'Dry run'}</span></div><div className="stat">{next.kind==='shutdown'?'Shutdown':'Startup'}</div><span className="muted">{when(next.at,tz)} · {tz}</span></div><Timeline s={s}/>{!!s.exceptions?.length&&<small>Exceptions · {s.exceptions.join(', ')}</small>}</>:<p className="muted">No upcoming actions in the next week.</p>}</section>
  <section className="card"><div className="between"><h2><Leaf size={18}/> Monthly savings</h2><a href="#energy">Energy <ArrowUpRight size={15}/></a></div>
  {report?.devices?.length?<><div className="stat">{report.tariff.currency} {report.saved_cost.toFixed(2)}</div><small>{report.saved.toFixed(1)} kWh forecast · {d.sites.length>1?site.name+' · ':''}{report.tariff.name} · {report.days} days</small></>:<p className="muted">Add running and standby watts to estimate savings.</p>}</section></div></div>
+ <ThermalCard data={d}/>
  <section className="card"><div className="between"><h2><Activity size={19}/> Recent activity</h2><a href="#activity">All events <ArrowUpRight size={15}/></a></div><Events items={d.events.slice(0,4)}/></section></div>
 }
