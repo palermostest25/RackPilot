@@ -383,12 +383,20 @@ func within[T any](ctx context.Context, f func() (T, error)) (T, error) {
 	}
 }
 
+func (c *Client) tpapHost() string {
+	if h, p, err := net.SplitHostPort(c.addr); err == nil && p == "80" && !strings.Contains(h, ":") {
+		return h
+	}
+	return c.addr
+}
+
 func (c *Client) callTPAP(ctx context.Context, method string, params any, out any) error {
 	ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()
 	if c.tpap == nil {
 		ts := upstream.NewTpapSession(nil)
-		_, err := within(ctx, func() (bool, error) { return true, ts.Handshake(c.addr, string(c.user), string(c.pass)) })
+		host := c.tpapHost()
+		_, err := within(ctx, func() (bool, error) { return true, ts.Handshake(host, string(c.user), string(c.pass)) })
 		switch {
 		case errors.Is(err, upstream.ErrNotTPAP):
 			c.isTPAP = false

@@ -15,3 +15,12 @@ func TestCancelledRequestNeverStarts(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestTPAPHostStripsDefaultPort(t *testing.T) {
+	if got := (&Client{addr: "192.0.2.10:80"}).tpapHost(); got != "192.0.2.10" {
+		t.Fatalf("got %q, want 192.0.2.10", got)
+	}
+	if got := (&Client{addr: "192.0.2.10:8080"}).tpapHost(); got != "192.0.2.10:8080" {
+		t.Fatalf("got %q, want 192.0.2.10:8080", got)
+	}
+}
