@@ -166,6 +166,50 @@ test("review nightly strip and require explicit confirmation",async({page})=>{
   expect(errors).toEqual([])
 })
 
+test("service tokens support RackLume and Home Assistant scopes",async({page})=>{
+  const errors=watch(page)
+  const created:any[]=[]
+  let tokens:any[]=[]
+  await page.route("**/api/v1/state",async route=>{
+    const response=await route.fetch()
+    const data=await response.json()
+    data.demo=false
+    data.tokens=tokens
+    await route.fulfill({response,json:data})
+  })
+  await page.route("**/api/v1/tokens",async route=>{
+    const body=route.request().postDataJSON()
+    created.push(body)
+    if(body.action==="create"){
+      const item={id:"tok_ha_1",name:body.name,scope:body.scope,created_at:Date.now(),created_by:"owner",last_seen:0}
+      tokens=[item,...tokens]
+      await route.fulfill({json:{token:"rp_test_token_value",item}})
+      return
+    }
+    if(body.action==="revoke"){
+      tokens=tokens.filter(t=>t.id!==body.id)
+      await route.fulfill({json:{ok:true}})
+      return
+    }
+    await route.fulfill({json:{ok:true}})
+  })
+  page.on("dialog",d=>d.accept())
+  await page.goto("/#climate")
+  const box=page.getByLabel("Service tokens")
+  await expect(box).toBeVisible()
+  await box.getByLabel("Service token for").selectOption("home-assistant")
+  await expect(box.getByLabel("Service token name")).toHaveAttribute("placeholder","Home Assistant")
+  await box.getByRole("button",{name:"Create token"}).click()
+  await expect(box.getByText("rp_test_token_value")).toBeVisible()
+  await expect(box.getByText("home-assistant",{exact:true})).toBeVisible()
+  expect(created[0]).toEqual({action:"create",name:"Home Assistant",scope:"home-assistant"})
+  await box.getByRole("button",{name:"Revoke"}).click()
+  await expect(box.getByText("No service tokens created.")).toBeVisible()
+  expect(created[1]).toEqual({action:"revoke",id:"tok_ha_1"})
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width)
+  expect(errors).toEqual([])
+})
+
 test("test run menu explains the real outage and refuses an unarmed test",async({page})=>{
  const errors=watch(page)
  await page.goto("/#simple")

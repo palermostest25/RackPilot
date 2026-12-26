@@ -11,6 +11,8 @@ import (
 	"github.com/palermostest25/RackPilot/internal/secrets"
 )
 
+const statusSchema = "rackpilot.status/v1"
+
 // climateCommandID extracts {id} from "climate/{id}/command".
 func climateCommandID(p string) (string, bool) {
 	rest, ok := strings.CutPrefix(p, "climate/")
@@ -39,7 +41,7 @@ func climateRuleID(p string) (string, bool) {
 
 // serveClimateBearer handles GET /api/v1/climate,
 // POST /api/v1/climate/{id}/command, and PUT /api/v1/climate/{id}/rule
-// authenticated by a scoped service token (scope="climate") or a paired phone
+// authenticated by a scoped service token (any scope) or a paired phone
 // token. Returns true if handled.
 func (a *App) serveClimateBearer(w http.ResponseWriter, r *http.Request, p string) bool {
 	if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
@@ -59,7 +61,7 @@ func (a *App) serveClimateBearer(w http.ResponseWriter, r *http.Request, p strin
 		return true
 	}
 	actor := ""
-	if st, ok := a.lookupServiceToken(r, scopeClimate); ok {
+	if st, ok := a.lookupServiceToken(r, scopeClimate, scopeHome); ok {
 		actor = "service:" + st.Name
 	} else if ph, ok := a.lookupPhoneToken(r); ok {
 		actor = "phone:" + ph.Name
@@ -76,6 +78,38 @@ func (a *App) serveClimateBearer(w http.ResponseWriter, r *http.Request, p strin
 		return true
 	}
 	a.handleClimateCommand(w, r, cmdID, actor)
+	return true
+}
+
+// serveStatusBearer handles GET /api/v1/status: a read-only summary of the
+// rack for Home Assistant. Returns true if handled.
+func (a *App) serveStatusBearer(w http.ResponseWriter, r *http.Request) bool {
+	if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+		return false
+	}
+	if r.Method != http.MethodGet {
+		fail(w, 405, "GET required")
+		return true
+	}
+	if a.demo {
+		fail(w, 403, "demo isolation")
+		return true
+	}
+	if _, ok := a.lookupServiceToken(r, scopeHome); !ok {
+		if _, ok := a.lookupServiceToken(r, scopeClimate); ok {
+			fail(w, 403, "this token only controls the cooler, create a Home Assistant token to read the rack status")
+		} else {
+			fail(w, 401, "invalid or revoked token")
+		}
+		return true
+	}
+	st, err := a.mobileStatus(r.Context())
+	if err != nil {
+		fail(w, 500, "status unavailable")
+		return true
+	}
+	st["schema"] = statusSchema
+	respond(w, 200, st)
 	return true
 }
 

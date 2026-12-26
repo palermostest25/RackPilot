@@ -176,6 +176,38 @@ func TestClimateContractTokensAndMobile(t *testing.T) {
 	bearerReq(t, b.a, "POST", "climate/save", svcTok, devCfg, 403)
 	bearerReq(t, b.a, "POST", "settings", svcTok, object{"values": object{}}, 403)
 
+	// A cooler token is told why it cannot read the rack status.
+	bearerReq(t, b.a, "GET", "status", svcTok, nil, 403)
+
+	// A Home Assistant token reads the status and drives the cooler, nothing else.
+	b.call(t, "tokens", object{"action": "create", "name": "Bad", "scope": "everything"}, 400)
+	created = b.call(t, "tokens", object{"action": "create", "name": "Home Assistant", "scope": "home-assistant"}, 200)
+	haTok := created["token"].(string)
+	haID := created["item"].(map[string]any)["id"].(string)
+	status := bearerReq(t, b.a, "GET", "status", haTok, nil, 200)
+	if status["schema"] != "rackpilot.status/v1" || status["hosts"] == nil || status["armed"] == nil {
+		t.Fatalf("unexpected status: %v", status)
+	}
+	bearerReq(t, b.a, "GET", "climate", haTok, nil, 200)
+	bearerReq(t, b.a, "POST", "climate/coolzy/command", haTok, object{"command": "auto"}, 200)
+	haRule := bearerReq(t, b.a, "PUT", "climate/coolzy/rule", haTok, object{"on_above_c": 31.5, "auto_armed": true}, 200)
+	if haRule["on_above_c"] != 31.5 || haRule["auto_armed"] != true {
+		t.Fatalf("home-assistant rule update failed: %v", haRule)
+	}
+	bearerReq(t, b.a, "PUT", "climate/coolzy/rule", haTok, object{"host": "192.0.2.99"}, 400)
+	bearerReq(t, b.a, "POST", "status", haTok, object{}, 405)
+	bearerReq(t, b.a, "POST", "climate/save", haTok, devCfg, 403)
+	for _, p := range []string{"state", "export", "mobile/status", "fleet/agents"} {
+		bearerReq(t, b.a, "GET", p, haTok, nil, 401)
+	}
+	for _, p := range []string{"execute", "emergency", "settings", "routine"} {
+		bearerReq(t, b.a, "POST", p, haTok, object{}, 403)
+	}
+	bearerReq(t, b.a, "POST", "mobile/routine", haTok, object{}, 401)
+	b.call(t, "tokens", object{"action": "revoke", "id": haID}, 200)
+	bearerReq(t, b.a, "GET", "status", haTok, nil, 401)
+	bearerReq(t, b.a, "GET", "status", "", nil, 401)
+
 	// Pair a phone and verify mobile status & command.
 	b.call(t, "settings", object{"values": object{"general.base_url": "https://rackpilot.example.invalid:8787"}}, 200)
 	paired := b.call(t, "phones", object{"action": "pair"}, 200)
@@ -196,6 +228,7 @@ func TestClimateContractTokensAndMobile(t *testing.T) {
 		t.Fatalf("mobile/climate/rule failed: %v", cl1)
 	}
 	bearerReq(t, b.a, "POST", "mobile/climate/rule", phoneTok, object{"id": "coolzy", "host": "192.0.2.99"}, 400)
+	bearerReq(t, b.a, "GET", "status", phoneTok, nil, 401)
 
 	// Revoke service token -> immediately rejected with 401.
 	b.call(t, "tokens", object{"action": "revoke", "id": tokID}, 200)

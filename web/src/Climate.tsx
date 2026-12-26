@@ -750,7 +750,9 @@ function CoolerForm({
 }
 
 function ServiceTokens({ data, refresh }: Props) {
-  const [name, setName] = useState("RackLume");
+  const [scope, setScope] = useState("climate");
+  const [name, setName] = useState("");
+  const app = scope === "climate" ? "RackLume" : "Home Assistant";
   const [created, setCreated] = useState<string>("");
   const [copied, setCopied] = useState(false);
   const tokens: any[] = data.tokens || [];
@@ -773,19 +775,27 @@ function ServiceTokens({ data, refresh }: Props) {
   return (
     <section className="card stack" aria-label="Service tokens">
       <h2>
-        <KeyRound size={18} /> Service tokens (RackLume)
+        <KeyRound size={18} /> Service tokens (RackLume, Home Assistant)
       </h2>
       <p>
-        Create a revocable Bearer token scoped strictly to reading{" "}
-        <code>GET /api/v1/climate</code> and sending{" "}
-        <code>on</code>, <code>off</code>, or <code>auto</code> to{" "}
-        <code>POST /api/v1/climate/&#123;id&#125;/command</code>. It cannot
-        access rack power, settings, or other endpoints.
+        A revocable token for another app. Both kinds read the cooler, turn it on
+        or off, set it to automatic and change its rule. A Home Assistant token
+        also reads the rack status: servers, UPS, the next shutdown and the
+        next start. Neither can shut down, start or schedule anything, or
+        read settings.
       </p>
       <div className="row">
+        <select
+          aria-label="Service token for"
+          value={scope}
+          onChange={(e) => setScope(e.target.value)}
+        >
+          <option value="climate">RackLume</option>
+          <option value="home-assistant">Home Assistant</option>
+        </select>
         <input
           aria-label="Service token name"
-          placeholder="RackLume"
+          placeholder={app}
           value={name}
           onChange={(e) => setName(e.target.value)}
         />
@@ -794,8 +804,8 @@ function ServiceTokens({ data, refresh }: Props) {
           run={async () => {
             const r = await api("tokens", {
               action: "create",
-              name: name.trim() || "RackLume",
-              scope: "climate",
+              name: name.trim() || app,
+              scope,
             });
             setCreated(r.token);
             setCopied(false);
@@ -803,7 +813,7 @@ function ServiceTokens({ data, refresh }: Props) {
             notify("Service token created");
           }}
         >
-          Create climate token
+          Create token
         </Action>
       </div>
       {created && (

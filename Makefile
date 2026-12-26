@@ -13,6 +13,7 @@ test: web
 	go vet ./...
 	go test ./...
 	shellcheck packaging/*.sh packaging/vmtest/*.sh internal/fleet/install/unix.sh
+	python3 -B -m unittest discover -s tests -p '*_test.py'
 	bash packaging/test.sh
 release: web
 	bash packaging/release.sh

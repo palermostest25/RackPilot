@@ -85,6 +85,9 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if (p == "climate" || strings.HasPrefix(p, "climate/")) && a.serveClimateBearer(w, r, p) {
 		return
 	}
+	if p == "status" && a.serveStatusBearer(w, r) {
+		return
+	}
 	_, isClimateRule := climateRuleID(p)
 	write := r.Method == "POST" || (r.Method == "PUT" && isClimateRule)
 	if !write && r.Method != "GET" {

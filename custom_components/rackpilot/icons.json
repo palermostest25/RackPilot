@@ -1,0 +1,29 @@
+{
+  "entity": {
+    "sensor": {
+      "reason": {"default": "mdi:information-outline"},
+      "runs_until": {"default": "mdi:timer-outline"},
+      "next_shutdown": {"default": "mdi:power-sleep"},
+      "next_start": {"default": "mdi:weather-sunset-up"},
+      "guests_running": {"default": "mdi:cube-outline"},
+      "activity": {"default": "mdi:server"},
+      "version": {"default": "mdi:tag-outline"},
+      "host": {"default": "mdi:server", "state": {"off": "mdi:server-off", "unreachable": "mdi:server-network-off", "unknown": "mdi:help-network-outline"}}
+    },
+    "binary_sensor": {
+      "running": {"default": "mdi:air-conditioner"},
+      "armed": {"default": "mdi:shield-off-outline", "state": {"on": "mdi:shield-check"}},
+      "schedule_armed": {"default": "mdi:calendar-remove", "state": {"on": "mdi:calendar-clock"}},
+      "outage_armed": {"default": "mdi:power-plug-off", "state": {"on": "mdi:power-plug-battery"}}
+    },
+    "select": {"mode": {"default": "mdi:air-conditioner"}},
+    "button": {"run_2h": {"default": "mdi:timer-play-outline"}},
+    "switch": {"automatic_rule": {"default": "mdi:thermostat-auto"}},
+    "number": {
+      "on_above": {"default": "mdi:thermometer-chevron-up"},
+      "off_at": {"default": "mdi:thermometer-chevron-down"},
+      "minimum_run": {"default": "mdi:timer-outline"}
+    }
+  },
+  "services": {"run_cooler": {"service": "mdi:timer-play-outline"}}
+}

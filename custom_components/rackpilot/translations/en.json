@@ -1,0 +1,75 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "description": "In RackPilot, open Cooler → Service tokens and create a token for Home Assistant.",
+        "data": {"url": "Address", "token": "Service token"},
+        "data_description": {"url": "For example https://rackpilot.example.invalid:8787"}
+      },
+      "certificate": {
+        "title": "Trust this certificate?",
+        "description": "{url} uses a certificate it made for itself. Home Assistant will accept this one and no other:\n\n`{fingerprint}`"
+      }
+    },
+    "error": {
+      "invalid_url": "Enter an http:// or https:// address",
+      "invalid_auth": "RackPilot does not accept this token",
+      "cannot_connect": "RackPilot does not answer at this address",
+      "certificate_changed": "The certificate changed; check the new fingerprint before trusting it",
+      "unknown_answer": "Something answered, but not a RackPilot this integration knows"
+    },
+    "abort": {
+      "already_configured": "This RackPilot is already set up",
+      "cannot_connect": "RackPilot does not answer at this address",
+      "reauth_successful": "Connected again",
+      "reconfigure_successful": "Saved"
+    }
+  },
+  "entity": {
+    "sensor": {
+      "temperature": {"name": "Rack temperature"},
+      "power": {"name": "Power"},
+      "energy_today": {"name": "Energy today"},
+      "energy_month": {"name": "Energy this month"},
+      "reason": {"name": "Status"},
+      "runs_until": {"name": "Runs until"},
+      "next_shutdown": {"name": "Next shutdown"},
+      "next_start": {"name": "Next start"},
+      "guests_running": {"name": "Guests running", "unit_of_measurement": "guests"},
+      "activity": {
+        "name": "Activity",
+        "state": {"idle": "Idle", "shutdown": "Shutting down", "startup": "Starting", "asleep": "Asleep", "other": "Busy"}
+      },
+      "version": {"name": "Version"},
+      "host": {
+        "name": "{name}",
+        "state": {
+          "on": "On", "ready": "Ready", "booting": "Starting", "stopping": "Stopping",
+          "off": "Off", "unreachable": "Unreachable", "unknown": "Not known"
+        }
+      }
+    },
+    "binary_sensor": {
+      "running": {"name": "Running"},
+      "problem": {"name": "Problem", "state_attributes": {"detail": {"name": "Detail"}}},
+      "armed": {"name": "Automation armed"},
+      "schedule_armed": {"name": "Schedule armed"},
+      "outage_armed": {"name": "Outage shutdown armed"}
+    },
+    "select": {"mode": {"name": "Mode", "state": {"auto": "Automatic", "on": "On", "off": "Off"}}},
+    "button": {"run_2h": {"name": "Run for 2 hours"}},
+    "switch": {"automatic_rule": {"name": "Automatic rule"}},
+    "number": {
+      "on_above": {"name": "Turn on above"},
+      "off_at": {"name": "Turn off at"},
+      "minimum_run": {"name": "Minimum run"}
+    }
+  },
+  "services": {
+    "run_cooler": {
+      "name": "Run cooler",
+      "description": "Turns the cooler on for a while. After that the temperature rule decides.",
+      "fields": {"hours": {"name": "Hours", "description": "How long, from half an hour to a day."}}
+    }
+  }
+}

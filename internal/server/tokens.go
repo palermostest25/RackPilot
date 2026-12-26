@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 package server
 
-// Scoped, revocable service tokens for peer integrations (such as RackLume).
-// Only the SHA-256 hash of each token is stored in SQLite. A token with scope
-// "climate" can only read GET /api/v1/climate and send on/off/auto commands to
-// POST /api/v1/climate/{id}/command.
+// Scoped, revocable service tokens for peer integrations (such as RackLume and
+// Home Assistant). Only the SHA-256 hash of each token is stored in SQLite.
+//
+//	climate         reads GET /api/v1/climate, sends cooler commands and rules
+//	home-assistant  the same, and reads GET /api/v1/status
+//
+// No scope can shut down, start or schedule anything in the rack.
 
 import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,6 +25,7 @@ import (
 const (
 	serviceTokenPrefix = "rps_"
 	scopeClimate       = "climate"
+	scopeHome          = "home-assistant"
 )
 
 type serviceToken struct {
@@ -49,16 +54,18 @@ func listTokens(ctx context.Context, st *store.Store) ([]serviceToken, error) {
 	return out, rows.Err()
 }
 
-func (a *App) lookupServiceToken(r *http.Request, wantScope string) (serviceToken, bool) {
+// lookupServiceToken returns the token this request carries, if its scope is
+// one of those given.
+func (a *App) lookupServiceToken(r *http.Request, scopes ...string) (serviceToken, bool) {
 	tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok || !strings.HasPrefix(tok, serviceTokenPrefix) || len(tok) > 128 {
 		return serviceToken{}, false
 	}
 	ctx := r.Context()
 	var t serviceToken
-	err := a.st.DB.QueryRowContext(ctx, "SELECT id,name,scope,created_by,created_at,last_seen FROM service_tokens WHERE token_hash=? AND scope=?", hash(tok), wantScope).
+	err := a.st.DB.QueryRowContext(ctx, "SELECT id,name,scope,created_by,created_at,last_seen FROM service_tokens WHERE token_hash=?", hash(tok)).
 		Scan(&t.ID, &t.Name, &t.Scope, &t.CreatedBy, &t.CreatedAt, &t.LastSeen)
-	if err != nil {
+	if err != nil || !slices.Contains(scopes, t.Scope) {
 		return serviceToken{}, false
 	}
 	if now := time.Now().UnixMilli(); now-t.LastSeen > 60_000 {
@@ -104,7 +111,7 @@ func (a *App) tokens(r *http.Request, u user) (any, error) {
 		if q.Scope == "" {
 			q.Scope = scopeClimate
 		}
-		if q.Scope != scopeClimate {
+		if q.Scope != scopeClimate && q.Scope != scopeHome {
 			return nil, errors.New("unsupported token scope")
 		}
 		raw := serviceTokenPrefix + token()
