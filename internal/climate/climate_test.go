@@ -369,3 +369,130 @@ func TestValidateTempURL(t *testing.T) {
 		}
 	}
 }
+
+func TestTimedRunLifecycleRestartAndStale(t *testing.T) {
+	svc, st, v, plug, sensor, clock, _ := newEnv(t, false, 30.5)
+	ctx := t.Context()
+
+	// Validation bounds for run_sec.
+	if _, err := svc.CommandWithDuration(ctx, "coolzy", "on", 600, "owner"); err == nil {
+		t.Fatal("accepted run_sec < 1800")
+	}
+	if _, err := svc.CommandWithDuration(ctx, "coolzy", "on", 90000, "owner"); err == nil {
+		t.Fatal("accepted run_sec > 86400")
+	}
+	if _, err := svc.CommandWithDuration(ctx, "coolzy", "off", 3600, "owner"); err == nil {
+		t.Fatal("accepted run_sec with off")
+	}
+
+	// 1. Shorter than 4h minimum (1h = 3600s) wins over the 4h minimum!
+	snap, err := svc.CommandWithDuration(ctx, "coolzy", "on", 3600, "owner")
+	if err != nil || !plug.On() || snap.Mode != "on" || snap.RunUntil == nil || !snap.CanRunTimer || !snap.CanConfigure {
+		t.Fatalf("timed on failed: %+v err=%v", snap, err)
+	}
+	if !strings.Contains(snap.Reason, "Timed run") {
+		t.Fatalf("expected timed run reason, got %q", snap.Reason)
+	}
+
+	// Replacing end time while already on sets new run_until from now (2h = 7200s).
+	*clock = clock.Add(15 * time.Minute)
+	sensor.set(30.5, clock.Add(-1*time.Minute), true)
+	snap2, err := svc.CommandWithDuration(ctx, "coolzy", "on", 7200, "owner")
+	if err != nil || snap2.RunUntil == nil || !snap2.RunUntil.Equal(clock.Add(2*time.Hour)) {
+		t.Fatalf("replace timed run failed: %+v err=%v", snap2, err)
+	}
+
+	// 2. Simulate restart AFTER timed run ended while RackPilot was down, with stale temp:
+	//    Must turn OFF on startup (even with stale temp!), go back to auto with NO 4h pause,
+	//    and apply normal compressor cooldown.
+	*clock = snap2.RunUntil.Add(5 * time.Minute)
+	sensor.set(34.0, clock.Add(-60*time.Minute), true) // stale!
+	svc2 := New(st, v, events.New(st), func() bool { return true }, false)
+	svc2.now = func() time.Time { return *clock }
+	svc2.PollOnce(ctx)
+	if plug.On() {
+		t.Fatal("timed run did not turn off after restart with stale temp")
+	}
+	after := svc2.Snapshots(ctx)[0]
+	if after.RunUntil != nil || after.Mode != "auto" || after.AutoPausedUntil != nil || after.MinOffUntil == nil {
+		t.Fatalf("unexpected state after timed run expiry: %+v", after)
+	}
+
+	// 3. Timed run ends while temp is fresh and ABOVE on_above_c with auto armed -> stays ON under auto!
+	*clock = clock.Add(15 * time.Minute)
+	sensor.set(33.2, clock.Add(-1*time.Minute), true)
+	snap3, err := svc2.CommandWithDuration(ctx, "coolzy", "on", 3600, "owner")
+	if err != nil || !plug.On() || snap3.RunUntil == nil {
+		t.Fatalf("timed run 2 failed: %+v err=%v", snap3, err)
+	}
+	*clock = snap3.RunUntil.Add(time.Minute)
+	sensor.set(33.2, clock.Add(-1*time.Minute), true)
+	svc2.PollOnce(ctx)
+	if !plug.On() {
+		t.Fatal("timed run turned off even though rack air was above on_above_c with auto enabled")
+	}
+	stay := svc2.Snapshots(ctx)[0]
+	if stay.RunUntil != nil || stay.Mode != "auto" {
+		t.Fatalf("expected handover to auto, got %+v", stay)
+	}
+
+	// 4. off / auto clear active timed run.
+	snap4, err := svc2.CommandWithDuration(ctx, "coolzy", "on", 3600, "owner")
+	if err != nil || snap4.RunUntil == nil {
+		t.Fatalf("timed run 3 failed: %+v err=%v", snap4, err)
+	}
+	snapAuto, err := svc2.Command(ctx, "coolzy", "auto", "owner")
+	if err != nil || snapAuto.RunUntil != nil || snapAuto.Mode != "auto" {
+		t.Fatalf("auto did not clear timed run: %+v err=%v", snapAuto, err)
+	}
+}
+
+func TestUpdateRuleAppliesMinOnToInProgressRun(t *testing.T) {
+	svc, _, _, plug, sensor, clock, _ := newEnv(t, false, 30.5)
+	ctx := t.Context()
+
+	// Trigger automatic ON at 32.5 °C (4 h minimum run).
+	sensor.set(32.5, clock.Add(-1*time.Minute), true)
+	svc.PollOnce(ctx)
+	if !plug.On() {
+		t.Fatal("expected auto ON")
+	}
+
+	// Advance 90 minutes and cool to 29.0 °C: still inside 4 h min run so stays ON.
+	*clock = clock.Add(90 * time.Minute)
+	sensor.set(29.0, clock.Add(-1*time.Minute), true)
+	svc.PollOnce(ctx)
+	if !plug.On() {
+		t.Fatal("expected still ON inside 4 h min run")
+	}
+
+	// Patch min_on_sec to 3600 (1 h): applies immediately to the in-progress automatic run,
+	// so since 90 min >= 1 h and temp is 29.0 °C <= 30 °C, it turns OFF!
+	oneHour := 3600
+	newOn := 31.0
+	newOff := 29.5
+	disarm := false
+	snap, err := svc.UpdateRule(ctx, "coolzy", RulePatch{
+		OnAboveC:      &newOn,
+		OffAtOrBelowC: &newOff,
+		MinOnSec:      &oneHour,
+	}, "phone:iPhone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plug.On() || snap.OnAboveC != 31.0 || snap.OffAtOrBelowC != 29.5 || snap.MinOnSec != 3600 {
+		t.Fatalf("UpdateRule did not apply min_on_sec to in-progress run: on=%v snap=%+v", plug.On(), snap)
+	}
+
+	// Partial update of only auto_armed leaves other fields intact.
+	snap2, err := svc.UpdateRule(ctx, "coolzy", RulePatch{AutoArmed: &disarm}, "service:RackLume")
+	if err != nil || snap2.AutoArmed || snap2.OnAboveC != 31.0 || snap2.MinOnSec != 3600 {
+		t.Fatalf("partial UpdateRule failed: %+v err=%v", snap2, err)
+	}
+
+	// Invalid thresholds rejected without changing saved rule.
+	badOff := 31.0
+	if _, err := svc.UpdateRule(ctx, "coolzy", RulePatch{OffAtOrBelowC: &badOff}, "owner"); err == nil {
+		t.Fatal("accepted off_at_or_below_c == on_above_c")
+	}
+}

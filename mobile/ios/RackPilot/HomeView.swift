@@ -6,6 +6,8 @@ struct HomeView: View {
     @State private var showWake = false
     @State private var showSchedule = false
     @State private var showOutage = false
+    @State private var timerDevice: ClimateDevice?
+    @State private var ruleDevice: ClimateDevice?
     @State private var showSettings = false
     @State private var confirmSkip = false
 
@@ -47,6 +49,17 @@ struct HomeView: View {
                 if let s = model.status, let o = s.outage, !o.id.isEmpty {
                     OutageSheet(initial: o, masterArmed: s.armed ?? false).environmentObject(model)
                 }
+            }
+            .sheet(item: $timerDevice) { device in
+                if let s = model.status {
+                    CoolerTimerSheet(device: device, zone: s.zone, busy: model.busy != nil) { runSec in
+                        model.climateCommand(id: device.id, name: device.name, command: "on", runSec: runSec)
+                    }
+                    .presentationDetents([.medium, .large])
+                }
+            }
+            .sheet(item: $ruleDevice) { device in
+                CoolerRuleSheet(device: device).environmentObject(model)
             }
             .sheet(isPresented: $showTime) {
                 if let s = model.status, case let .scheduled(key, at, planned, _, wake, _, _, _) = s.hero {
@@ -133,9 +146,15 @@ struct HomeView: View {
         }
         Tiles(status: status)
         ForEach(status.climate ?? []) { device in
-            CoolerTile(device: device, now: now, busy: model.busy != nil) { cmd in
-                model.climateCommand(id: device.id, name: device.name, command: cmd)
-            }
+            CoolerTile(
+                device: device,
+                zone: status.zone,
+                now: now,
+                busy: model.busy != nil,
+                send: { cmd in model.climateCommand(id: device.id, name: device.name, command: cmd) },
+                openTimer: { timerDevice = device },
+                openRule: { ruleDevice = device }
+            )
         }
         if let r = status.routine, !r.id.isEmpty {
             ScheduleTile(routine: r, disabled: model.busy != nil) { showSchedule = true }
@@ -527,39 +546,58 @@ struct Tiles: View {
 
 struct CoolerTile: View {
     var device: ClimateDevice
+    var zone: TimeZone
     var now: Date
     var busy: Bool
     var send: (String) -> Void
+    var openTimer: () -> Void
+    var openRule: () -> Void
 
     private func energy(_ wh: Double?) -> String {
         guard let wh else { return "—" }
         return wh >= 1000 ? String(format: "%.2f kWh", wh / 1000) : "\(Int(wh.rounded())) Wh"
     }
 
+    private func fmtTemp(_ v: Double) -> String {
+        v.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(v))" : String(format: "%.1f", v)
+    }
+
     var body: some View {
         let on = device.on == true
         let statusText = !device.reachable ? "Unreachable" : on ? "On" : "Off"
         let statusColor: Color = !device.reachable ? .bad : on ? .good : .secondary
+        let runUntil = parseTime(device.runUntil)
         let minUntil = parseTime(device.minOnUntil)
         let pauseUntil = parseTime(device.autoPausedUntil)
         let coolUntil = parseTime(device.minOffUntil)
+        let timedActive = runUntil != nil && runUntil! > now
         let timerText: String = {
+            if let d = runUntil, d > now { return human(d.timeIntervalSince(now)) }
             if let d = minUntil, d > now { return human(d.timeIntervalSince(now)) }
             if let d = pauseUntil, d > now { return human(d.timeIntervalSince(now)) }
             if let d = coolUntil, d > now { return human(d.timeIntervalSince(now)) }
             return "Ready"
         }()
         let timerLabel: String = {
+            if let d = runUntil, d > now { return "off at \(d.clock(zone))" }
             if let d = minUntil, d > now { return "min run left" }
             if let d = pauseUntil, d > now { return "auto paused" }
             if let d = coolUntil, d > now { return "cooldown" }
             if let hi = device.onAboveC, let lo = device.offAtOrBelowC {
-                return ">\(Int(hi))° / ≤\(Int(lo))°"
+                return ">\(fmtTemp(hi))° / ≤\(fmtTemp(lo))°"
             }
             return "auto"
         }()
         let modeTag = (device.mode == "off" && pauseUntil != nil && pauseUntil! > now) ? "Paused"
+            : timedActive ? "Timed run"
             : (device.mode == "on" && minUntil != nil && minUntil! > now) ? "Manual on" : "Auto"
+        let autoArmed = device.autoArmed == true
+        let autoLive = autoArmed && (device.automationArmed ?? true)
+        let autoText = autoLive
+            ? "Automatic: turns on above \(fmtTemp(device.onAboveC ?? 32)) °C"
+            : autoArmed
+                ? "Automatic: master switch off (>\(fmtTemp(device.onAboveC ?? 32)) °C)"
+                : "Automatic: off"
 
         Tile(icon: "snowflake", title: device.name) {
             HStack(spacing: 8) {
@@ -576,6 +614,18 @@ struct CoolerTile: View {
                 if let m = device.model, !m.isEmpty {
                     Text(m).font(.caption2).foregroundStyle(.secondary)
                 }
+                Spacer()
+                if device.canConfigure == true {
+                    Button(action: openRule) {
+                        Image(systemName: "slider.horizontal.3").font(.subheadline)
+                    }
+                    .accessibilityLabel("Cooler rule settings")
+                    .disabled(busy)
+                }
+            }
+            HStack(spacing: 6) {
+                Circle().fill(autoLive ? Color.good : autoArmed ? Color.warn : .secondary).frame(width: 7, height: 7)
+                Text(autoText).font(.caption.weight(.medium)).foregroundStyle(autoLive ? .primary : .secondary)
             }
             if let h = device.health, h != "ok", let hr = device.healthReason, !hr.isEmpty {
                 HStack(spacing: 6) {
@@ -600,11 +650,39 @@ struct CoolerTile: View {
             }
             if device.canControl {
                 HStack(spacing: 8) {
-                    cmdButton("On", active: device.reachable && on && device.mode == "on") { send("on") }
+                    cmdButton("On", active: device.reachable && on && device.mode == "on" && !timedActive) { send("on") }
                     cmdButton("Off", active: device.reachable && !on && device.mode == "off") { send("off") }
                     cmdButton("Auto", active: device.mode == "auto" && (pauseUntil == nil || pauseUntil! <= now)) { send("auto") }
                 }
                 .padding(.top, 4)
+                if device.canRunTimer == true || device.canConfigure == true {
+                    HStack(spacing: 8) {
+                        if device.canRunTimer == true {
+                            Button {
+                                openTimer()
+                            } label: {
+                                Label("Turn on for…", systemImage: "timer")
+                                    .font(.caption.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(busy)
+                        }
+                        if device.canConfigure == true {
+                            Button {
+                                openRule()
+                            } label: {
+                                Label("Rule", systemImage: "slider.horizontal.3")
+                                    .font(.caption.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(busy)
+                        }
+                    }
+                }
             }
         }
     }

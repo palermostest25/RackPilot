@@ -178,12 +178,15 @@ data class ClimateDevice(
     @SerialName("min_on_sec") val minOnSec: Int = 14400,
     @SerialName("on_since") val onSince: String? = null,
     @SerialName("min_on_until") val minOnUntil: String? = null,
+    @SerialName("run_until") val runUntil: String? = null,
     @SerialName("auto_paused_until") val autoPausedUntil: String? = null,
     @SerialName("min_off_until") val minOffUntil: String? = null,
     val reason: String = "",
     val health: String = "ok",
     @SerialName("health_reason") val healthReason: String = "",
     @SerialName("sampled_at") val sampledAt: String? = null,
+    @SerialName("can_run_timer") val canRunTimer: Boolean = false,
+    @SerialName("can_configure") val canConfigure: Boolean = false,
     @SerialName("auto_armed") val autoArmed: Boolean = false,
     @SerialName("automation_armed") val automationArmed: Boolean = false,
     @SerialName("temperature_stale") val temperatureStale: Boolean = false,
@@ -357,12 +360,24 @@ class Api(private val base: String, private val token: String?, pin: String?) {
         return decode(call("POST", "outage", body))
     }
 
-    suspend fun climate(id: String, command: String): Status {
+    suspend fun climate(id: String, command: String, runSec: Int? = null): Status {
         val body = buildJsonObject {
             put("id", id)
             put("command", command)
+            if (runSec != null && runSec > 0) put("run_sec", runSec)
         }
         return decode(call("POST", "climate", body))
+    }
+
+    suspend fun climateRule(id: String, onAboveC: Double, offAtOrBelowC: Double, minOnSec: Int, autoArmed: Boolean): Status {
+        val body = buildJsonObject {
+            put("id", id)
+            put("on_above_c", onAboveC)
+            put("off_at_or_below_c", offAtOrBelowC)
+            put("min_on_sec", minOnSec)
+            put("auto_armed", autoArmed)
+        }
+        return decode(call("POST", "climate/rule", body))
     }
 
     suspend fun unpair() {

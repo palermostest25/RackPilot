@@ -131,8 +131,21 @@ struct API {
         return try Status.decode(try await call("POST", "outage", body))
     }
 
-    func climate(id: String, command: String) async throws -> Status {
-        try Status.decode(try await call("POST", "climate", ["id": id, "command": command]))
+    func climate(id: String, command: String, runSec: Int? = nil) async throws -> Status {
+        var body: [String: Any] = ["id": id, "command": command]
+        if let runSec, runSec > 0 { body["run_sec"] = runSec }
+        return try Status.decode(try await call("POST", "climate", body))
+    }
+
+    func climateRule(id: String, onAboveC: Double, offAtOrBelowC: Double, minOnSec: Int, autoArmed: Bool) async throws -> Status {
+        let body: [String: Any] = [
+            "id": id,
+            "on_above_c": onAboveC,
+            "off_at_or_below_c": offAtOrBelowC,
+            "min_on_sec": minOnSec,
+            "auto_armed": autoArmed,
+        ]
+        return try Status.decode(try await call("POST", "climate/rule", body))
     }
 
     func unpair() async { _ = try? await call("POST", "unpair", [:]) }

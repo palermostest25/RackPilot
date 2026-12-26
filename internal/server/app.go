@@ -120,6 +120,7 @@ func New(parent context.Context, st *store.Store, v *secrets.Vault, opt Options)
 	a.insights = insights.New(st, v, a.bus, cfg, a.sc, opt.Demo)
 	a.insights.Register(a.mux)
 	a.climate = climate.New(st, v, a.bus, ex.Armed, opt.Demo)
+	a.climate.Loc = cfg.Location
 	if opt.Demo {
 		if err := a.climate.SeedDemo(parent); err != nil {
 			return nil, err

@@ -3,12 +3,12 @@ let csrf=''
 export function notify(message:string,error=false){window.dispatchEvent(new CustomEvent('toast',{detail:{message,error}}))}
 export const admin=(data:any)=>['owner','admin'].includes(data.user?.role)
 export const operator=(data:any)=>admin(data)||data.user?.role==='operator'
-export async function api<T=any>(path:string,body?:any,retried=false):Promise<T>{
- const r=await fetch('/api/v1/'+path.replace(/^\//,''),body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify(body)})
+export async function api<T=any>(path:string,body?:any,retried=false,method?:string):Promise<T>{
+ const r=await fetch('/api/v1/'+path.replace(/^\//,''),body===undefined?{}:{method:method||'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify(body)})
  const value=await r.json().catch(()=>null)
  if(r.status===428&&!retried&&path!=='reauth'){
  await reauthenticate()
- return api<T>(path,body,true)
+ return api<T>(path,body,true,method)
  }
  if(r.status===401&&path!=='login'&&path!=='setup'&&path!=='reauth')window.dispatchEvent(new Event('expired'))
  if(!r.ok)throw new Error(value?.error||r.statusText)

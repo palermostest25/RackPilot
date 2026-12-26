@@ -129,6 +129,7 @@ func TestClimateContractTokensAndMobile(t *testing.T) {
 	d0 := devs[0].(map[string]any)
 	for _, key := range []string{
 		"id", "name", "model", "on", "mode", "reachable", "can_control",
+		"can_run_timer", "can_configure", "run_until",
 		"power_w", "today_wh", "month_wh", "temperature_c", "temperature_at",
 		"on_above_c", "off_at_or_below_c", "min_on_sec", "on_since", "min_on_until",
 		"auto_paused_until", "reason", "health", "health_reason", "sampled_at",
@@ -137,9 +138,25 @@ func TestClimateContractTokensAndMobile(t *testing.T) {
 			t.Fatalf("missing contract key %q in %v", key, d0)
 		}
 	}
-	if d0["id"] != "coolzy" || d0["on"] != true || d0["reachable"] != true || d0["power_w"] != 212.4 {
+	if d0["id"] != "coolzy" || d0["on"] != true || d0["reachable"] != true || d0["power_w"] != 212.4 || d0["can_run_timer"] != true || d0["can_configure"] != true {
 		t.Fatalf("unexpected device snapshot: %v", d0)
 	}
+
+	// Service token can start a timed run and update rule settings (only the 4 allowed fields).
+	timedSnap := bearerReq(t, b.a, "POST", "climate/coolzy/command", svcTok, object{"command": "on", "run_sec": 7200}, 200)
+	if timedSnap["on"] != true || timedSnap["mode"] != "on" || timedSnap["run_until"] == nil {
+		t.Fatalf("timed run failed: %v", timedSnap)
+	}
+	bearerReq(t, b.a, "POST", "climate/coolzy/command", svcTok, object{"command": "on", "run_sec": 60}, 400)
+	bearerReq(t, b.a, "POST", "climate/coolzy/command", svcTok, object{"command": "off", "run_sec": 3600}, 400)
+
+	ruleSnap := bearerReq(t, b.a, "PUT", "climate/coolzy/rule", svcTok, object{"on_above_c": 31.5, "min_on_sec": 7200, "auto_armed": false}, 200)
+	if ruleSnap["on_above_c"] != 31.5 || ruleSnap["off_at_or_below_c"] != 30.0 || ruleSnap["min_on_sec"] != 7200.0 || ruleSnap["auto_armed"] != false {
+		t.Fatalf("rule update failed: %v", ruleSnap)
+	}
+	// Unknown fields (host, password, etc.) are strictly rejected.
+	bearerReq(t, b.a, "PUT", "climate/coolzy/rule", svcTok, object{"host": "192.0.2.99"}, 400)
+	bearerReq(t, b.a, "PUT", "climate/missing/rule", svcTok, object{"auto_armed": true}, 404)
 
 	// Service token can send off / auto / on and gets updated snapshot.
 	offSnap := bearerReq(t, b.a, "POST", "climate/coolzy/command", svcTok, object{"command": "off"}, 200)
@@ -168,10 +185,17 @@ func TestClimateContractTokensAndMobile(t *testing.T) {
 	if cl, ok := mStatus["climate"].([]any); !ok || len(cl) != 1 {
 		t.Fatalf("mobile/status missing climate: %v", mStatus["climate"])
 	}
-	mAfter := bearerReq(t, b.a, "POST", "mobile/climate", phoneTok, object{"id": "coolzy", "command": "on"}, 200)
-	if !plug.On() || mAfter["climate"].([]any)[0].(map[string]any)["on"] != true {
-		t.Fatalf("mobile/climate on failed: %v", mAfter["climate"])
+	mAfter := bearerReq(t, b.a, "POST", "mobile/climate", phoneTok, object{"id": "coolzy", "command": "on", "run_sec": 3600}, 200)
+	cl0 := mAfter["climate"].([]any)[0].(map[string]any)
+	if !plug.On() || cl0["on"] != true || cl0["run_until"] == nil {
+		t.Fatalf("mobile/climate timed on failed: %v", cl0)
 	}
+	mRule := bearerReq(t, b.a, "POST", "mobile/climate/rule", phoneTok, object{"id": "coolzy", "on_above_c": 32, "off_at_or_below_c": 30, "min_on_sec": 14400, "auto_armed": true}, 200)
+	cl1 := mRule["climate"].([]any)[0].(map[string]any)
+	if cl1["on_above_c"] != 32.0 || cl1["auto_armed"] != true {
+		t.Fatalf("mobile/climate/rule failed: %v", cl1)
+	}
+	bearerReq(t, b.a, "POST", "mobile/climate/rule", phoneTok, object{"id": "coolzy", "host": "192.0.2.99"}, 400)
 
 	// Revoke service token -> immediately rejected with 401.
 	b.call(t, "tokens", object{"action": "revoke", "id": tokID}, 200)

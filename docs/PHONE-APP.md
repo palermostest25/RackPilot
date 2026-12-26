@@ -7,7 +7,7 @@ The RackPilot app for iPhone and Android shows tonight's routine and lets you ch
 - **Wake up early or change wake time.** While the rack is asleep, hold to wake it up immediately or pick an earlier/later wake-up time (and reset back to the usual morning start). You can also adjust tonight's wake-up time before going to bed.
 - **Permanent schedule.** Edit the usual shutdown time, wake-up time, automatic wake toggle, days of the week, and warning lead right from the app.
 - **Power outage settings.** Adjust auto-shutdown triggers on battery (grace wait, battery %, runtime, max time) and auto-recovery settings (auto-restore vs stay off, steady mains wait, battery recharge target) from the app.
-- **Rack cooler.** See live cooler status, rack air temperature, watts and energy totals, minimum-run or pause timers, and send `On`, `Off`, or `Auto` commands from the home screen.
+- **Rack cooler.** See live cooler status, automatic-control state, rack air temperature, watts and energy totals, minimum-run or pause timers, start a timed run (`Turn on for…` 1, 2, 4, 8, 12, or 24 h), edit the cooling rule (automatic on/off, turn-on/off temperatures, minimum run time), and send `On`, `Off`, or `Auto` commands from the home screen.
 - **Skip tonight**, with **Undo** until the warning period starts.
 - **Back to 23:00** (your usual time) after an early or delayed change.
 - An **alert before shutdown** (default 10 minutes, set in the app) with **Delay 1 hour** and **Skip tonight** buttons.

@@ -85,7 +85,8 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if (p == "climate" || strings.HasPrefix(p, "climate/")) && a.serveClimateBearer(w, r, p) {
 		return
 	}
-	write := r.Method == "POST"
+	_, isClimateRule := climateRuleID(p)
+	write := r.Method == "POST" || (r.Method == "PUT" && isClimateRule)
 	if !write && r.Method != "GET" {
 		fail(w, 405, "GET or POST required")
 		return
@@ -115,7 +116,7 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(w, 403, "insufficient permissions")
 			return
 		}
-		if write && !a.demo && time.Now().Unix()-u.reauth > int64(a.cfg.Int("auth.reauth_min"))*60 && (slices.Contains([]string{"user", "backup", "restore", "import", "settings", "save", "delete", "routine", "test-run", "phones", "tokens"}, p) || strings.HasPrefix(p, "power/") || strings.HasPrefix(p, "fleet/") || strings.HasPrefix(p, "thermal/") || (strings.HasPrefix(p, "climate/") && !isClimateCmd)) {
+		if write && !a.demo && time.Now().Unix()-u.reauth > int64(a.cfg.Int("auth.reauth_min"))*60 && (slices.Contains([]string{"user", "backup", "restore", "import", "settings", "save", "delete", "routine", "test-run", "phones", "tokens"}, p) || strings.HasPrefix(p, "power/") || strings.HasPrefix(p, "fleet/") || strings.HasPrefix(p, "thermal/") || (strings.HasPrefix(p, "climate/") && !isClimateCmd && !isClimateRule)) {
 			fail(w, 428, "confirm your password")
 			return
 		}
@@ -124,8 +125,12 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.handleClimateList(w, r)
 		return
 	}
-	if cmdID, ok := climateCommandID(p); ok && write {
+	if cmdID, ok := climateCommandID(p); ok && r.Method == http.MethodPost {
 		a.handleClimateCommand(w, r, cmdID, u.Username)
+		return
+	}
+	if ruleID, ok := climateRuleID(p); ok && r.Method == http.MethodPut {
+		a.handleClimateRule(w, r, ruleID, u.Username)
 		return
 	}
 	if strings.HasPrefix(p, "climate/") && write {

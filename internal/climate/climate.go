@@ -39,8 +39,19 @@ const (
 	DefaultLowDrawW      = 10.0     // warn when plug is on but drawing < 10 W
 	DefaultLowDrawMin    = 3        // for 3 minutes
 
+	MinRunSec = 1800  // 30 minutes minimum timed run
+	MaxRunSec = 86400 // 24 hours maximum timed run
+
 	pollInterval = 20 * time.Second
 )
+
+// RulePatch updates only the four user-configurable cooling rule fields.
+type RulePatch struct {
+	OnAboveC      *float64 `json:"on_above_c"`
+	OffAtOrBelowC *float64 `json:"off_at_or_below_c"`
+	MinOnSec      *int     `json:"min_on_sec"`
+	AutoArmed     *bool    `json:"auto_armed"`
+}
 
 var slugRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,47}$`)
 
@@ -152,6 +163,7 @@ type RuntimeState struct {
 	LastKnownOn      *bool      `json:"last_known_on,omitempty"`
 	OnSince          *time.Time `json:"on_since,omitempty"`
 	MinOnUntil       *time.Time `json:"min_on_until,omitempty"`
+	RunUntil         *time.Time `json:"run_until,omitempty"`
 	OffSince         *time.Time `json:"off_since,omitempty"`
 	MinOffUntil      *time.Time `json:"min_off_until,omitempty"`
 	AutoPausedUntil  *time.Time `json:"auto_paused_until,omitempty"`
@@ -185,11 +197,14 @@ type Snapshot struct {
 	MinOnSec         int        `json:"min_on_sec"`
 	OnSince          *time.Time `json:"on_since"`
 	MinOnUntil       *time.Time `json:"min_on_until"`
+	RunUntil         *time.Time `json:"run_until"`
 	AutoPausedUntil  *time.Time `json:"auto_paused_until"`
 	Reason           string     `json:"reason"`
 	Health           string     `json:"health"`
 	HealthReason     string     `json:"health_reason"`
 	SampledAt        *time.Time `json:"sampled_at"`
+	CanRunTimer      bool       `json:"can_run_timer"`
+	CanConfigure     bool       `json:"can_configure"`
 	AutoArmed        bool       `json:"auto_armed"`
 	AutomationArmed  bool       `json:"automation_armed"`
 	MinOffSec        int        `json:"min_off_sec"`
@@ -266,6 +281,7 @@ type Service struct {
 	vault *secrets.Vault
 	bus   *events.Bus
 	armed func() bool
+	Loc   func() *time.Location
 	demo  bool
 	now   func() time.Time
 	wake  chan struct{}
@@ -293,6 +309,7 @@ func New(st *store.Store, v *secrets.Vault, bus *events.Bus, armed func() bool, 
 		vault:     v,
 		bus:       bus,
 		armed:     armed,
+		Loc:       func() *time.Location { return time.UTC },
 		demo:      demo,
 		now:       func() time.Time { return time.Now().UTC() },
 		wake:      make(chan struct{}, 1),
@@ -580,7 +597,8 @@ func (s *Service) pollDevice(ctx context.Context, d Device) Snapshot {
 
 	reconcilePlug(d, &st, pr, now)
 
-	wantSwitch, reason, health, healthReason := Evaluate(d, &st, pr, temp, autoArmed, now)
+	timedExpired := pr.On && st.RunUntil != nil && !now.Before(*st.RunUntil)
+	wantSwitch, reason, health, healthReason := Evaluate(d, &st, pr, temp, autoArmed, now, s.location())
 
 	// Emit fault notifications once per episode.
 	if st.LowDrawSince != nil && d.LowDrawW > 0 && now.Sub(*st.LowDrawSince) >= time.Duration(d.LowDrawMin)*time.Minute {
@@ -631,6 +649,7 @@ func (s *Service) pollDevice(ctx context.Context, d Device) Snapshot {
 				st.OnSince = &now2
 				minUntil := now2.Add(time.Duration(d.MinOnSec) * time.Second)
 				st.MinOnUntil = &minUntil
+				st.RunUntil = nil
 				st.OffSince = nil
 				st.MinOffUntil = nil
 				st.LowDrawSince = nil
@@ -646,13 +665,20 @@ func (s *Service) pollDevice(ctx context.Context, d Device) Snapshot {
 				st.MinOffUntil = &minOff
 				st.OnSince = nil
 				st.MinOnUntil = nil
+				st.RunUntil = nil
+				st.AutoPausedUntil = nil
 				st.LowDrawSince = nil
 				st.LowDrawAlerted = false
 				st.Mode = "auto"
-				s.emit(ctx, model.SevNotice, "climate.auto_off", "climate", d.ID,
-					fmt.Sprintf("%s turned off automatically at %.1f °C (at or below %.1f °C).", d.Name, *temp.TemperatureC, d.OffAtOrBelowC))
+				if timedExpired {
+					s.emit(ctx, model.SevNotice, "climate.auto_off", "climate", d.ID,
+						fmt.Sprintf("%s timed run ended; turned off.", d.Name))
+				} else {
+					s.emit(ctx, model.SevNotice, "climate.auto_off", "climate", d.ID,
+						fmt.Sprintf("%s turned off automatically at %.1f °C (at or below %.1f °C).", d.Name, *temp.TemperatureC, d.OffAtOrBelowC))
+				}
 			}
-			_, reason, health, healthReason = Evaluate(d, &st, pr, temp, autoArmed, now2)
+			_, reason, health, healthReason = Evaluate(d, &st, pr, temp, autoArmed, now2, s.location())
 		}
 	}
 
@@ -660,13 +686,36 @@ func (s *Service) pollDevice(ctx context.Context, d Device) Snapshot {
 	return buildSnapshot(d, st, pr, temp, autoArmed, now, reason, health, healthReason)
 }
 
+func (s *Service) location() *time.Location {
+	if s.Loc != nil {
+		if l := s.Loc(); l != nil {
+			return l
+		}
+	}
+	return time.UTC
+}
+
 // Command applies a manual command ("on", "off", "auto") to device id, reads
 // the plug back, persists state, and returns the updated Snapshot.
 // Repeating a command is always harmless.
 func (s *Service) Command(ctx context.Context, id, cmd, actor string) (Snapshot, error) {
+	return s.CommandWithDuration(ctx, id, cmd, 0, actor)
+}
+
+// CommandWithDuration applies a manual command ("on", "off", "auto") with an
+// optional timed run duration (runSec in 1800..86400, valid only with "on").
+func (s *Service) CommandWithDuration(ctx context.Context, id, cmd string, runSec int, actor string) (Snapshot, error) {
 	cmd = strings.ToLower(strings.TrimSpace(cmd))
 	if cmd != "on" && cmd != "off" && cmd != "auto" {
 		return Snapshot{}, errors.New("command must be on, off, or auto")
+	}
+	if runSec != 0 {
+		if cmd != "on" {
+			return Snapshot{}, errors.New("run_sec is only valid with command on")
+		}
+		if runSec < MinRunSec || runSec > MaxRunSec {
+			return Snapshot{}, errors.New("run_sec must be between 1800 (30 min) and 86400 (24 hours)")
+		}
 	}
 	s.cmdMu.Lock()
 	defer s.cmdMu.Unlock()
@@ -695,32 +744,47 @@ func (s *Service) Command(ctx context.Context, id, cmd, actor string) (Snapshot,
 				return Snapshot{}, errors.New(secrets.RedactString(err.Error()))
 			}
 			st.OnSince = &now
-			minUntil := now.Add(time.Duration(d.MinOnSec) * time.Second)
-			st.MinOnUntil = &minUntil
 			st.OffSince = nil
 			st.MinOffUntil = nil
 			st.LowDrawSince = nil
 			st.LowDrawAlerted = false
 			onTrue := true
 			st.LastKnownOn = &onTrue
-			s.emit(ctx, model.SevNotice, "climate.manual_on", actor, d.ID,
-				fmt.Sprintf("%s turned on manually by %s (minimum run %s).", d.Name, actor, fmtDur(time.Duration(d.MinOnSec)*time.Second)))
-		} else if st.MinOnUntil == nil {
-			// Already on without a tracked minimum window: keep existing on_since.
+		}
+		if runSec > 0 {
 			if st.OnSince == nil {
 				st.OnSince = &now
 			}
-			minUntil := st.OnSince.Add(time.Duration(d.MinOnSec) * time.Second)
-			st.MinOnUntil = &minUntil
-		}
-		if st.MinOnUntil != nil && now.Before(*st.MinOnUntil) {
+			until := now.Add(time.Duration(runSec) * time.Second)
+			st.RunUntil = &until
+			st.MinOnUntil = nil // owner's explicit timer wins over the 4 h minimum
 			st.Mode = "on"
+			s.emit(ctx, model.SevNotice, "climate.manual_on", actor, d.ID,
+				fmt.Sprintf("%s timed run set for %s (until %s) by %s.", d.Name, fmtDur(time.Duration(runSec)*time.Second), until.In(s.location()).Format("15:04"), actor))
 		} else {
-			st.Mode = "auto"
+			st.RunUntil = nil
+			if !pr.On {
+				minUntil := now.Add(time.Duration(d.MinOnSec) * time.Second)
+				st.MinOnUntil = &minUntil
+				s.emit(ctx, model.SevNotice, "climate.manual_on", actor, d.ID,
+					fmt.Sprintf("%s turned on manually by %s (minimum run %s).", d.Name, actor, fmtDur(time.Duration(d.MinOnSec)*time.Second)))
+			} else if st.MinOnUntil == nil {
+				if st.OnSince == nil {
+					st.OnSince = &now
+				}
+				minUntil := st.OnSince.Add(time.Duration(d.MinOnSec) * time.Second)
+				st.MinOnUntil = &minUntil
+			}
+			if st.MinOnUntil != nil && now.Before(*st.MinOnUntil) {
+				st.Mode = "on"
+			} else {
+				st.Mode = "auto"
+			}
 		}
 
 	case "off":
 		wasOn := pr.On
+		st.RunUntil = nil
 		if pr.On {
 			if err := s.switchPlug(ctx, d, false); err != nil {
 				return Snapshot{}, errors.New(secrets.RedactString(err.Error()))
@@ -751,10 +815,15 @@ func (s *Service) Command(ctx context.Context, id, cmd, actor string) (Snapshot,
 		}
 
 	case "auto":
-		wasPaused := st.AutoPausedUntil != nil || st.Mode != "auto"
+		wasChanged := st.AutoPausedUntil != nil || st.RunUntil != nil || st.Mode != "auto"
 		st.AutoPausedUntil = nil
+		st.RunUntil = nil
 		st.Mode = "auto"
-		if wasPaused {
+		if pr.On && st.MinOnUntil == nil && st.OnSince != nil {
+			minUntil := st.OnSince.Add(time.Duration(d.MinOnSec) * time.Second)
+			st.MinOnUntil = &minUntil
+		}
+		if wasChanged {
 			s.emit(ctx, model.SevNotice, "climate.manual_auto", actor, d.ID,
 				fmt.Sprintf("%s returned to automatic mode by %s.", d.Name, actor))
 		}
@@ -783,7 +852,7 @@ func (s *Service) Command(ctx context.Context, id, cmd, actor string) (Snapshot,
 	}
 
 	// If switching back to "auto" immediately qualifies for automatic action, apply it now.
-	wantSwitch, reason, health, healthReason := Evaluate(d, &st, prAfter, temp, autoArmed, nowAfter)
+	wantSwitch, reason, health, healthReason := Evaluate(d, &st, prAfter, temp, autoArmed, nowAfter, s.location())
 	if cmd == "auto" && wantSwitch != nil && *wantSwitch != prAfter.On {
 		target := *wantSwitch
 		if err := s.switchPlug(ctx, d, target); err == nil {
@@ -801,6 +870,7 @@ func (s *Service) Command(ctx context.Context, id, cmd, actor string) (Snapshot,
 				st.OnSince = &now2
 				minUntil := now2.Add(time.Duration(d.MinOnSec) * time.Second)
 				st.MinOnUntil = &minUntil
+				st.RunUntil = nil
 				st.OffSince = nil
 				st.MinOffUntil = nil
 				s.emit(ctx, model.SevNotice, "climate.auto_on", "climate", d.ID,
@@ -813,10 +883,11 @@ func (s *Service) Command(ctx context.Context, id, cmd, actor string) (Snapshot,
 				st.MinOffUntil = &minOff
 				st.OnSince = nil
 				st.MinOnUntil = nil
+				st.RunUntil = nil
 				s.emit(ctx, model.SevNotice, "climate.auto_off", "climate", d.ID,
 					fmt.Sprintf("%s turned off automatically at %.1f °C.", d.Name, *temp.TemperatureC))
 			}
-			_, reason, health, healthReason = Evaluate(d, &st, prAfter, temp, autoArmed, now2)
+			_, reason, health, healthReason = Evaluate(d, &st, prAfter, temp, autoArmed, now2, s.location())
 		}
 	}
 
@@ -825,6 +896,61 @@ func (s *Service) Command(ctx context.Context, id, cmd, actor string) (Snapshot,
 	s.mu.Lock()
 	s.snapshots[d.ID] = snap
 	s.mu.Unlock()
+	return snap, nil
+}
+
+// UpdateRule patches only the four cooling rule fields (on_above_c,
+// off_at_or_below_c, min_on_sec, auto_armed), applies min_on_sec to any
+// automatic run already in progress, audits the change, and returns the
+// updated Snapshot.
+func (s *Service) UpdateRule(ctx context.Context, id string, patch RulePatch, actor string) (Snapshot, error) {
+	s.cmdMu.Lock()
+	defer s.cmdMu.Unlock()
+
+	d, err := store.Get[Device](ctx, s.st, store.KindClimateDevice, id)
+	if err != nil {
+		return Snapshot{}, errors.New("unknown climate device")
+	}
+	d.Defaults()
+	if patch.OnAboveC != nil {
+		d.OnAboveC = *patch.OnAboveC
+	}
+	if patch.OffAtOrBelowC != nil {
+		d.OffAtOrBelowC = *patch.OffAtOrBelowC
+	}
+	if patch.MinOnSec != nil {
+		d.MinOnSec = *patch.MinOnSec
+	}
+	if patch.AutoArmed != nil {
+		d.AutoArmed = *patch.AutoArmed
+	}
+	if err := d.Validate(s.demo); err != nil {
+		return Snapshot{}, err
+	}
+	if err := s.st.Put(ctx, store.KindClimateDevice, d.ID, d); err != nil {
+		return Snapshot{}, err
+	}
+	if patch.MinOnSec != nil {
+		st := s.loadState(ctx, d.ID)
+		if st.OnSince != nil && st.RunUntil == nil {
+			until := st.OnSince.Add(time.Duration(d.MinOnSec) * time.Second)
+			st.MinOnUntil = &until
+			s.saveState(ctx, st)
+		}
+	}
+	autoState := "off"
+	if d.AutoArmed {
+		autoState = "on"
+	}
+	s.emit(ctx, model.SevNotice, "climate.rule_updated", actor, d.ID,
+		fmt.Sprintf("%s rule updated by %s (auto %s, on > %.1f °C, off ≤ %.1f °C, min run %s).",
+			d.Name, actor, autoState, d.OnAboveC, d.OffAtOrBelowC, fmtDur(time.Duration(d.MinOnSec)*time.Second)))
+
+	snap := s.pollDevice(ctx, d)
+	s.mu.Lock()
+	s.snapshots[d.ID] = snap
+	s.mu.Unlock()
+	s.triggerWake()
 	return snap, nil
 }
 
@@ -1103,7 +1229,10 @@ func reconcilePlug(d Device, st *RuntimeState, pr plugReading, now time.Time) {
 			st.AutoPausedUntil = nil
 			st.Mode = "auto"
 		}
-		if st.Mode == "on" && (st.MinOnUntil == nil || !now.Before(*st.MinOnUntil)) {
+		if st.RunUntil != nil && now.Before(*st.RunUntil) {
+			// Active timed run keeps mode="on" until run_until passes.
+			st.Mode = "on"
+		} else if st.RunUntil == nil && st.Mode == "on" && (st.MinOnUntil == nil || !now.Before(*st.MinOnUntil)) {
 			// Manual run's minimum window has completed; hand back to auto.
 			st.Mode = "auto"
 		}
@@ -1129,6 +1258,7 @@ func reconcilePlug(d Device, st *RuntimeState, pr plugReading, now time.Time) {
 		}
 		st.OnSince = nil
 		st.MinOnUntil = nil
+		st.RunUntil = nil
 		st.LowDrawSince = nil
 		st.LowDrawAlerted = false
 		if st.Mode == "on" {
@@ -1148,7 +1278,10 @@ func reconcilePlug(d Device, st *RuntimeState, pr plugReading, now time.Time) {
 
 // Evaluate is the pure rule decision function. It returns wantSwitch (nil for
 // no change), a plain-English reason, and health status/reason.
-func Evaluate(d Device, st *RuntimeState, pr plugReading, temp TempReading, autoArmed bool, now time.Time) (wantSwitch *bool, reason, health, healthReason string) {
+func Evaluate(d Device, st *RuntimeState, pr plugReading, temp TempReading, autoArmed bool, now time.Time, loc *time.Location) (wantSwitch *bool, reason, health, healthReason string) {
+	if loc == nil {
+		loc = time.UTC
+	}
 	health = "ok"
 	var warns []string
 
@@ -1169,6 +1302,24 @@ func Evaluate(d Device, st *RuntimeState, pr plugReading, temp TempReading, auto
 	}
 	healthReason = strings.Join(warns, " ")
 
+	canAuto := autoArmed && d.AutoArmed
+
+	// Explicit timed run takes precedence over both the 4 h minimum and stale temperature.
+	if pr.On && st.RunUntil != nil {
+		if now.Before(*st.RunUntil) {
+			return nil, fmt.Sprintf("Timed run; turns off at %s (in %s).", st.RunUntil.In(loc).Format("15:04"), fmtDur(st.RunUntil.Sub(now))), health, healthReason
+		}
+		// Timed run has ended: stay on only if rack air is fresh and above on_above_c
+		// with automatic control enabled; otherwise turn off (including on stale/missing temp).
+		if tempFresh && canAuto && *temp.TemperatureC > d.OnAboveC {
+			st.RunUntil = nil
+			st.Mode = "auto"
+			return nil, fmt.Sprintf("Timed run ended; staying on at %.1f °C until rack air reaches %.1f °C or below.", *temp.TemperatureC, d.OffAtOrBelowC), health, healthReason
+		}
+		off := false
+		return &off, "Timed run ended; turning off.", health, healthReason
+	}
+
 	// Manual-off pause takes precedence over temperature rule.
 	if st.AutoPausedUntil != nil && now.Before(*st.AutoPausedUntil) {
 		rem := fmtDur(st.AutoPausedUntil.Sub(now))
@@ -1188,7 +1339,6 @@ func Evaluate(d Device, st *RuntimeState, pr plugReading, temp TempReading, auto
 	}
 
 	t := *temp.TemperatureC
-	canAuto := autoArmed && d.AutoArmed
 
 	if pr.On {
 		if st.MinOnUntil != nil && now.Before(*st.MinOnUntil) {
@@ -1244,11 +1394,14 @@ func buildSnapshot(d Device, st RuntimeState, pr plugReading, temp TempReading, 
 		MinOnSec:         d.MinOnSec,
 		OnSince:          st.OnSince,
 		MinOnUntil:       st.MinOnUntil,
+		RunUntil:         st.RunUntil,
 		AutoPausedUntil:  st.AutoPausedUntil,
 		Reason:           reason,
 		Health:           health,
 		HealthReason:     healthReason,
 		SampledAt:        st.SampledAt,
+		CanRunTimer:      d.DeviceID != "" || d.Host != "",
+		CanConfigure:     true,
 		AutoArmed:        d.AutoArmed,
 		AutomationArmed:  autoArmed,
 		MinOffSec:        d.MinOffSec,
@@ -1289,11 +1442,14 @@ func buildUnreachableSnapshot(d Device, st RuntimeState, temp TempReading, autoA
 		MinOnSec:         d.MinOnSec,
 		OnSince:          st.OnSince,
 		MinOnUntil:       st.MinOnUntil,
+		RunUntil:         st.RunUntil,
 		AutoPausedUntil:  st.AutoPausedUntil,
 		Reason:           "Smart plug is unreachable; actual power state is unknown.",
 		Health:           "critical",
 		HealthReason:     errMsg,
 		SampledAt:        st.SampledAt, // keep last successful plug read
+		CanRunTimer:      d.DeviceID != "" || d.Host != "",
+		CanConfigure:     true,
 		AutoArmed:        d.AutoArmed,
 		AutomationArmed:  autoArmed,
 		MinOffSec:        d.MinOffSec,

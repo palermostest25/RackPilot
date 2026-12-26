@@ -172,12 +172,15 @@ struct ClimateDevice: Codable, Equatable, Identifiable {
     var minOnSec: Int?
     var onSince: String?
     var minOnUntil: String?
+    var runUntil: String?
     var autoPausedUntil: String?
     var minOffUntil: String?
     var reason: String?
     var health: String?
     var healthReason: String?
     var sampledAt: String?
+    var canRunTimer: Bool?
+    var canConfigure: Bool?
     var autoArmed: Bool?
     var automationArmed: Bool?
     var temperatureStale: Bool?

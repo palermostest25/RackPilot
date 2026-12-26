@@ -181,13 +181,18 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func climateCommand(id: String, name: String, command: String) {
+    func climateCommand(id: String, name: String, command: String, runSec: Int? = nil) {
         guard busy == nil, let p = Store.pairing else { return }
         busy = "climate:\(id):\(command)"
-        let done = command == "on" ? "\(name) turned on" : command == "off" ? "\(name) turned off" : "\(name) set to auto"
+        let done: String
+        if let runSec, runSec > 0 {
+            done = "\(name) running for \(runSec / 3600) h"
+        } else {
+            done = command == "on" ? "\(name) turned on" : command == "off" ? "\(name) turned off" : "\(name) set to auto"
+        }
         Task {
             do {
-                let s = try await p.api.climate(id: id, command: command)
+                let s = try await p.api.climate(id: id, command: command, runSec: runSec)
                 guard p == Store.pairing else { busy = nil; return }
                 Store.lastStatus = s
                 withAnimation(.snappy) { status = s }
@@ -195,6 +200,35 @@ final class AppModel: ObservableObject {
                 error = nil
                 toast = done
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
+            } catch let e as APIError where e.unauthorized {
+                if Store.pairing == p {
+                    Alerts.forget()
+                    paired = false
+                    status = nil
+                    error = e.message
+                }
+            } catch {
+                toast = error.localizedDescription
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
+            }
+            busy = nil
+        }
+    }
+
+    func saveClimateRule(id: String, name: String, onAboveC: Double, offAtOrBelowC: Double, minOnSec: Int, autoArmed: Bool, onSuccess: @escaping () -> Void) {
+        guard busy == nil, let p = Store.pairing else { return }
+        busy = "climate-rule:\(id)"
+        Task {
+            do {
+                let s = try await p.api.climateRule(id: id, onAboveC: onAboveC, offAtOrBelowC: offAtOrBelowC, minOnSec: minOnSec, autoArmed: autoArmed)
+                guard p == Store.pairing else { busy = nil; return }
+                Store.lastStatus = s
+                withAnimation(.snappy) { status = s }
+                updated = Date()
+                error = nil
+                toast = "\(name) rule saved"
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                onSuccess()
             } catch let e as APIError where e.unauthorized {
                 if Store.pairing == p {
                     Alerts.forget()

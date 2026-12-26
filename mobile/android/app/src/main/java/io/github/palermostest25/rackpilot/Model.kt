@@ -159,12 +159,13 @@ class Model(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun climateCommand(id: String, name: String, command: String) {
+    fun climateCommand(id: String, name: String, command: String, runSec: Int? = null) {
         if (_ui.value.busy != null) return
         val p = store.pairing ?: return
-        val done = when (command) {
-            "on" -> "$name turned on"
-            "off" -> "$name turned off"
+        val done = when {
+            runSec != null && runSec > 0 -> "$name running for ${runSec / 3600} h"
+            command == "on" -> "$name turned on"
+            command == "off" -> "$name turned off"
             else -> "$name set to auto"
         }
         viewModelScope.launch {
@@ -172,12 +173,38 @@ class Model(app: Application) : AndroidViewModel(app) {
             try {
                 val s = Alerts.requests.withLock {
                     if (store.pairing != p) return@launch
-                    val response = p.api().climate(id, command)
+                    val response = p.api().climate(id, command, runSec)
                     if (store.pairing != p) return@launch
                     store.lastStatus = response
                     response
                 }
                 _ui.update { it.copy(status = s, updated = Instant.now(), busy = null, error = null, message = done) }
+            } catch (e: ApiException) {
+                if (store.pairing != p) return@launch
+                if (e.unauthorized) {
+                    store.pairing = null
+                    Alerts.stopAll(getApplication())
+                    _ui.value = UiState(error = e.message)
+                } else _ui.update { it.copy(busy = null, message = e.message) }
+            }
+        }
+    }
+
+    fun saveClimateRule(id: String, name: String, onAboveC: Double, offAtOrBelowC: Double, minOnSec: Int, autoArmed: Boolean, onSuccess: () -> Unit) {
+        if (_ui.value.busy != null) return
+        val p = store.pairing ?: return
+        viewModelScope.launch {
+            _ui.update { it.copy(busy = "climate-rule:$id") }
+            try {
+                val s = Alerts.requests.withLock {
+                    if (store.pairing != p) return@launch
+                    val response = p.api().climateRule(id, onAboveC, offAtOrBelowC, minOnSec, autoArmed)
+                    if (store.pairing != p) return@launch
+                    store.lastStatus = response
+                    response
+                }
+                _ui.update { it.copy(status = s, updated = Instant.now(), busy = null, error = null, message = "$name rule saved") }
+                onSuccess()
             } catch (e: ApiException) {
                 if (store.pairing != p) return@launch
                 if (e.unauthorized) {

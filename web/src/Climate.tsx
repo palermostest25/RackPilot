@@ -51,6 +51,17 @@ function agoMs(ms: number) {
         : Math.round(m / 1440) + " d ago";
 }
 
+function fmtClock(ms: number, timezone?: string) {
+  return new Date(ms).toLocaleTimeString("en-GB", {
+    timeZone: timezone,
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+}
+
+const timerHours = [1, 2, 4, 8, 12, 24] as const;
+
 const emptyDevice = {
   id: "",
   name: "Coolzy",
@@ -80,7 +91,16 @@ function CoolerCard({
   refresh: () => void;
   onEdit?: () => void;
 }) {
+  const [showRule, setShowRule] = useState(false);
+  const [showTimer, setShowTimer] = useState(false);
+  const [ruleDraft, setRuleDraft] = useState({
+    on_above_c: snap.on_above_c,
+    off_at_or_below_c: snap.off_at_or_below_c,
+    min_on_h: Math.round((snap.min_on_sec ?? 14400) / 3600),
+    auto_armed: !!snap.auto_armed,
+  });
   const tz = data.settings["general.timezone"];
+  const runLeft = fmtRemaining(snap.run_until);
   const minLeft = fmtRemaining(snap.min_on_until);
   const pauseLeft = fmtRemaining(snap.auto_paused_until);
   const coolLeft = fmtRemaining(snap.min_off_until);
@@ -94,19 +114,31 @@ function CoolerCard({
   const modeLabel =
     snap.mode === "off" && pauseLeft
       ? "Paused"
-      : snap.mode === "on" && minLeft
-        ? "Manual on"
-        : "Auto";
+      : snap.mode === "on" && runLeft
+        ? "Timed run"
+        : snap.mode === "on" && minLeft
+          ? "Manual on"
+          : "Auto";
+  const autoBanner = autoLive
+    ? `Automatic: turns on above ${snap.on_above_c} °C`
+    : snap.auto_armed
+      ? `Automatic: turns on above ${snap.on_above_c} °C (master switch off)`
+      : "Automatic: off";
 
-  async function send(command: "on" | "off" | "auto") {
-    await api(`climate/${encodeURIComponent(snap.id)}/command`, { command });
+  async function send(command: "on" | "off" | "auto", runSec?: number) {
+    const body: any = { command };
+    if (runSec) body.run_sec = runSec;
+    await api(`climate/${encodeURIComponent(snap.id)}/command`, body);
+    setShowTimer(false);
     refresh();
     notify(
-      command === "on"
-        ? `${snap.name} turned on`
-        : command === "off"
-          ? `${snap.name} turned off (auto paused)`
-          : `${snap.name} set to automatic`,
+      runSec
+        ? `${snap.name} running for ${Math.round(runSec / 3600)} h`
+        : command === "on"
+          ? `${snap.name} turned on`
+          : command === "off"
+            ? `${snap.name} turned off (auto paused)`
+            : `${snap.name} set to automatic`,
     );
   }
 
@@ -128,14 +160,13 @@ function CoolerCard({
         <div className="row">
           <span className={"badge " + statusClass}>{statusLabel}</span>
           <span className="badge">{modeLabel}</span>
-          <span className={"badge " + (autoLive ? "good" : "warn")}>
-            {autoLive
-              ? "Auto armed"
-              : snap.auto_armed
-                ? "Master off"
-                : "Disarmed"}
-          </span>
         </div>
+      </div>
+
+      <div className="row">
+        <span className={"badge " + (autoLive ? "good" : snap.auto_armed ? "warn" : "")}>
+          {autoBanner}
+        </span>
       </div>
 
       {snap.health === "critical" && (
@@ -188,22 +219,26 @@ function CoolerCard({
             <Clock3 size={18} />
           </div>
           <div className="stat">
-            {minLeft
-              ? minLeft
-              : pauseLeft
-                ? pauseLeft
-                : coolLeft
-                  ? coolLeft
-                  : "Ready"}
+            {runLeft
+              ? runLeft
+              : minLeft
+                ? minLeft
+                : pauseLeft
+                  ? pauseLeft
+                  : coolLeft
+                    ? coolLeft
+                    : "Ready"}
           </div>
           <small>
-            {minLeft
-              ? `Minimum run until ${when(snap.min_on_until, tz)}`
-              : pauseLeft
-                ? `Auto resumes ${when(snap.auto_paused_until, tz)}`
-                : coolLeft
-                  ? `Compressor cooldown`
-                  : `Min run ${Math.round(snap.min_on_sec / 3600)}h`}
+            {runLeft
+              ? `Turns off at ${when(snap.run_until, tz)}`
+              : minLeft
+                ? `Minimum run until ${when(snap.min_on_until, tz)}`
+                : pauseLeft
+                  ? `Auto resumes ${when(snap.auto_paused_until, tz)}`
+                  : coolLeft
+                    ? `Compressor cooldown`
+                    : `Min run ${Math.round(snap.min_on_sec / 3600)}h`}
           </small>
         </div>
 
@@ -232,6 +267,15 @@ function CoolerCard({
             >
               Turn on
             </Action>
+            {snap.can_run_timer && (
+              <button
+                type="button"
+                className={showTimer ? "primary" : ""}
+                onClick={() => setShowTimer((v) => !v)}
+              >
+                Turn on for…
+              </button>
+            )}
             <Action
               className={snap.on ? "danger" : ""}
               run={() => send("off")}
@@ -248,12 +292,154 @@ function CoolerCard({
             </Action>
           </>
         )}
+        {admin(data) && snap.can_configure && (
+          <button
+            type="button"
+            onClick={() => {
+              setRuleDraft({
+                on_above_c: snap.on_above_c,
+                off_at_or_below_c: snap.off_at_or_below_c,
+                min_on_h: Math.round((snap.min_on_sec ?? 14400) / 3600),
+                auto_armed: !!snap.auto_armed,
+              });
+              setShowRule((v) => !v);
+            }}
+          >
+            Rule settings
+          </button>
+        )}
         {admin(data) && onEdit && (
           <button type="button" onClick={onEdit}>
             Configure
           </button>
         )}
       </div>
+
+      {showTimer && operator(data) && snap.can_run_timer && (
+        <div className="item stack" aria-label="Timed run">
+          <strong>Turn on for…</strong>
+          <div className="row">
+            {timerHours.map((h) => {
+              const endClock = fmtClock(Date.now() + h * 3600_000, tz);
+              return (
+                <Action
+                  key={h}
+                  run={() => send("on", h * 3600)}
+                >
+                  {h}h · off {endClock}
+                </Action>
+              );
+            })}
+          </div>
+          <small>
+            Ends at the chosen time (wins over the{" "}
+            {Math.round(snap.min_on_sec / 3600)} h minimum). Stays on if rack
+            air is still above {snap.on_above_c} °C with automatic on.
+          </small>
+        </div>
+      )}
+
+      {showRule && admin(data) && snap.can_configure && (
+        <Form
+          className="item stack"
+          submit={async () => {
+            if (
+              ruleDraft.auto_armed &&
+              !snap.auto_armed &&
+              !confirm(
+                `Enable automatic cooling for ${snap.name}? It will turn on above ${ruleDraft.on_above_c} °C.`,
+              )
+            ) {
+              return;
+            }
+            await api(
+              `climate/${encodeURIComponent(snap.id)}/rule`,
+              {
+                on_above_c: ruleDraft.on_above_c,
+                off_at_or_below_c: ruleDraft.off_at_or_below_c,
+                min_on_sec: Math.round(ruleDraft.min_on_h * 3600),
+                auto_armed: ruleDraft.auto_armed,
+              },
+              false,
+              "PUT",
+            );
+            setShowRule(false);
+            refresh();
+            notify("Cooler rule saved");
+          }}
+        >
+          <strong>Rule settings</strong>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={ruleDraft.auto_armed}
+              onChange={(e) =>
+                setRuleDraft({ ...ruleDraft, auto_armed: e.target.checked })
+              }
+            />
+            Automatic cooling (turns on above {ruleDraft.on_above_c} °C)
+          </label>
+          <div className="grid">
+            <label>
+              Turn on above (°C)
+              <input
+                type="number"
+                step="0.5"
+                min={10}
+                max={60}
+                required
+                value={ruleDraft.on_above_c}
+                onChange={(e) =>
+                  setRuleDraft({
+                    ...ruleDraft,
+                    on_above_c: e.target.valueAsNumber,
+                  })
+                }
+              />
+            </label>
+            <label>
+              Turn off at or below (°C)
+              <input
+                type="number"
+                step="0.5"
+                min={5}
+                max={55}
+                required
+                value={ruleDraft.off_at_or_below_c}
+                onChange={(e) =>
+                  setRuleDraft({
+                    ...ruleDraft,
+                    off_at_or_below_c: e.target.valueAsNumber,
+                  })
+                }
+              />
+            </label>
+            <label>
+              Minimum run time (hours)
+              <input
+                type="number"
+                min={0}
+                max={24}
+                required
+                value={ruleDraft.min_on_h}
+                onChange={(e) =>
+                  setRuleDraft({
+                    ...ruleDraft,
+                    min_on_h: e.target.valueAsNumber,
+                  })
+                }
+              />
+            </label>
+          </div>
+          <div className="row">
+            <button className="primary">Save rule</button>
+            <button type="button" onClick={() => setShowRule(false)}>
+              Cancel
+            </button>
+          </div>
+        </Form>
+      )}
+
       <small>
         Manual On starts a {Math.round(snap.min_on_sec / 3600)} h minimum run,
         then hands back to automatic control. Manual Off turns off immediately

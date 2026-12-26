@@ -50,6 +50,8 @@ import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -131,6 +133,8 @@ fun HomeScreen(model: Model, ui: UiState) {
     var settings by rememberSaveable { mutableStateOf(false) }
     var scheduleSheet by rememberSaveable { mutableStateOf(false) }
     var outageSheet by rememberSaveable { mutableStateOf(false) }
+    var coolerTimerId by rememberSaveable { mutableStateOf<String?>(null) }
+    var coolerRuleId by rememberSaveable { mutableStateOf<String?>(null) }
     var timeSheet by rememberSaveable { mutableStateOf(false) }
     var wakeSheet by rememberSaveable { mutableStateOf(false) }
     var confirmSkip by rememberSaveable { mutableStateOf(false) }
@@ -190,9 +194,15 @@ fun HomeScreen(model: Model, ui: UiState) {
                     }
                     Tiles(status)
                     status.climate.forEach { device ->
-                        CoolerTile(device, now, busy = ui.busy != null) { cmd ->
-                            model.climateCommand(device.id, device.name, cmd)
-                        }
+                        CoolerTile(
+                            device = device,
+                            zone = status.zone(),
+                            now = now,
+                            busy = ui.busy != null,
+                            onCommand = { cmd -> model.climateCommand(device.id, device.name, cmd) },
+                            onOpenTimer = { coolerTimerId = device.id },
+                            onOpenRule = { coolerRuleId = device.id },
+                        )
                     }
                     if (status.routine.id.isNotBlank()) {
                         ScheduleTile(status.routine, enabled = ui.busy == null) { scheduleSheet = true }
@@ -244,6 +254,18 @@ fun HomeScreen(model: Model, ui: UiState) {
     if (outageSheet && status != null) {
         status.outage?.takeIf { it.id.isNotBlank() }?.let { outage ->
             OutageSheet(model, ui, outage, onDismiss = { outageSheet = false })
+        }
+    }
+    if (coolerTimerId != null && status != null) {
+        status.climate.firstOrNull { it.id == coolerTimerId }?.let { device ->
+            CoolerTimerSheet(device, status.zone(), busy = ui.busy != null, onDismiss = { coolerTimerId = null }) { runSec ->
+                model.climateCommand(device.id, device.name, "on", runSec = runSec)
+            }
+        }
+    }
+    if (coolerRuleId != null && status != null) {
+        status.climate.firstOrNull { it.id == coolerRuleId }?.let { device ->
+            CoolerRuleSheet(model, ui, device, onDismiss = { coolerRuleId = null })
         }
     }
     if (confirmSkip && hero is Hero.Scheduled) {
@@ -694,9 +716,12 @@ private fun Tile(icon: ImageVector, title: String, modifier: Modifier, content: 
 @Composable
 private fun CoolerTile(
     device: io.github.palermostest25.rackpilot.ClimateDevice,
+    zone: java.time.ZoneId,
     now: Instant,
     busy: Boolean,
     onCommand: (String) -> Unit,
+    onOpenTimer: () -> Unit,
+    onOpenRule: () -> Unit,
 ) {
     val isOn = device.on == true
     val statusText = when {
@@ -709,25 +734,37 @@ private fun CoolerTile(
         isOn -> Good
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
+    val runUntil = instant(device.runUntil)
     val minUntil = instant(device.minOnUntil)
     val pauseUntil = instant(device.autoPausedUntil)
     val coolUntil = instant(device.minOffUntil)
+    val timedActive = runUntil != null && runUntil.isAfter(now)
     val timerText = when {
+        runUntil != null && runUntil.isAfter(now) -> Duration.between(now, runUntil).human()
         minUntil != null && minUntil.isAfter(now) -> Duration.between(now, minUntil).human()
         pauseUntil != null && pauseUntil.isAfter(now) -> Duration.between(now, pauseUntil).human()
         coolUntil != null && coolUntil.isAfter(now) -> Duration.between(now, coolUntil).human()
         else -> "Ready"
     }
+    fun fmtT(v: Double) = if (v % 1.0 == 0.0) "${v.toInt()}" else "%.1f".format(v)
     val timerLabel = when {
+        runUntil != null && runUntil.isAfter(now) -> "off at ${runUntil.clock(zone)}"
         minUntil != null && minUntil.isAfter(now) -> "min run left"
         pauseUntil != null && pauseUntil.isAfter(now) -> "auto paused"
         coolUntil != null && coolUntil.isAfter(now) -> "cooldown"
-        else -> ">${device.onAboveC.roundToInt()}° / ≤${device.offAtOrBelowC.roundToInt()}°"
+        else -> ">${fmtT(device.onAboveC)}° / ≤${fmtT(device.offAtOrBelowC)}°"
     }
     val modeTag = when {
         device.mode == "off" && pauseUntil != null && pauseUntil.isAfter(now) -> "Paused"
+        timedActive -> "Timed run"
         device.mode == "on" && minUntil != null && minUntil.isAfter(now) -> "Manual on"
         else -> "Auto"
+    }
+    val autoLive = device.autoArmed && device.automationArmed
+    val autoText = when {
+        autoLive -> "Automatic: turns on above ${fmtT(device.onAboveC)} °C"
+        device.autoArmed -> "Automatic: master switch off (>${fmtT(device.onAboveC)} °C)"
+        else -> "Automatic: off"
     }
     fun fmtEnergy(wh: Double?): String = when {
         wh == null -> "—"
@@ -736,7 +773,7 @@ private fun CoolerTile(
     }
 
     Tile(Icons.Rounded.AcUnit, device.name, Modifier.fillMaxWidth()) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             Text(
                 statusText,
                 style = MaterialTheme.typography.labelSmall,
@@ -752,6 +789,20 @@ private fun CoolerTile(
             if (device.model.isNotBlank()) {
                 Text(device.model, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            Spacer(Modifier.weight(1f))
+            if (device.canConfigure) {
+                IconButton(onClick = onOpenRule, enabled = !busy, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Rounded.Tune, "Cooler rule settings", Modifier.size(18.dp))
+                }
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Box(Modifier.size(7.dp).clip(CircleShape).background(if (autoLive) Good else if (device.autoArmed) Warn else MaterialTheme.colorScheme.onSurfaceVariant))
+            Text(
+                autoText,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (autoLive) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
         if (device.health != "ok" && device.healthReason.isNotBlank()) {
             val warnColor = if (device.health == "critical") Bad else Warn
@@ -778,9 +829,27 @@ private fun CoolerTile(
         if (device.canControl) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
                 val isAuto = device.mode == "auto" && (pauseUntil == null || !pauseUntil.isAfter(now))
-                CoolerCmdButton("On", active = device.reachable && isOn && device.mode == "on", enabled = !busy, Modifier.weight(1f)) { onCommand("on") }
+                CoolerCmdButton("On", active = device.reachable && isOn && device.mode == "on" && !timedActive, enabled = !busy, Modifier.weight(1f)) { onCommand("on") }
                 CoolerCmdButton("Off", active = device.reachable && !isOn && device.mode == "off", enabled = !busy, Modifier.weight(1f)) { onCommand("off") }
                 CoolerCmdButton("Auto", active = isAuto, enabled = !busy, Modifier.weight(1f)) { onCommand("auto") }
+            }
+            if (device.canRunTimer || device.canConfigure) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    if (device.canRunTimer) {
+                        FilledTonalButton(onClick = onOpenTimer, enabled = !busy, modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp)) {
+                            Icon(Icons.Rounded.Timer, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Turn on for…")
+                        }
+                    }
+                    if (device.canConfigure) {
+                        FilledTonalButton(onClick = onOpenRule, enabled = !busy, modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp)) {
+                            Icon(Icons.Rounded.Tune, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Rule")
+                        }
+                    }
+                }
             }
         }
     }

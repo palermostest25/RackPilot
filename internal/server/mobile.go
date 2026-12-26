@@ -13,8 +13,10 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"math/big"
 	"net/http"
@@ -27,6 +29,7 @@ import (
 
 	qrcode "github.com/skip2/go-qrcode"
 
+	"github.com/palermostest25/RackPilot/internal/climate"
 	"github.com/palermostest25/RackPilot/internal/engine"
 	"github.com/palermostest25/RackPilot/internal/events"
 	"github.com/palermostest25/RackPilot/internal/model"
@@ -112,6 +115,7 @@ func (a *App) registerMobile() {
 	a.mux.HandleFunc("POST /api/v1/mobile/schedule", a.phoneAuth(a.mobileSchedule))
 	a.mux.HandleFunc("POST /api/v1/mobile/outage", a.phoneAuth(a.mobileOutage))
 	a.mux.HandleFunc("POST /api/v1/mobile/climate", a.phoneAuth(a.mobileClimate))
+	a.mux.HandleFunc("POST /api/v1/mobile/climate/rule", a.phoneAuth(a.mobileClimateRule))
 	a.mux.HandleFunc("POST /api/v1/mobile/unpair", a.phoneAuth(func(w http.ResponseWriter, r *http.Request, p phone) {
 		_, _ = a.st.DB.ExecContext(r.Context(), "DELETE FROM devices WHERE id=?", p.ID)
 		a.bus.Emit(r.Context(), events.Event{Severity: model.SevNotice, Category: "mobile.unpaired", Actor: "phone:" + p.Name, Message: "Phone " + p.Name + " unpaired itself"})
@@ -830,12 +834,13 @@ func (a *App) mobileOutage(w http.ResponseWriter, r *http.Request, p phone) {
 	respond(w, 200, st)
 }
 
-// mobileClimate sends on/off/auto to a cooler from a paired phone and returns
-// the updated mobile status snapshot.
+// mobileClimate sends on/off/auto (with optional timed run_sec) to a cooler
+// from a paired phone and returns the updated mobile status snapshot.
 func (a *App) mobileClimate(w http.ResponseWriter, r *http.Request, p phone) {
 	var q struct {
 		ID      string `json:"id"`
 		Command string `json:"command"`
+		RunSec  int    `json:"run_sec"`
 	}
 	if err := decode(r, &q); err != nil {
 		fail(w, 400, err.Error())
@@ -848,9 +853,41 @@ func (a *App) mobileClimate(w http.ResponseWriter, r *http.Request, p phone) {
 		fail(w, 400, "Choose on, off, or auto.")
 		return
 	}
-	if _, err := a.climate.Command(ctx, q.ID, cmd, actor); err != nil {
+	if q.RunSec != 0 && (cmd != "on" || q.RunSec < climate.MinRunSec || q.RunSec > climate.MaxRunSec) {
+		fail(w, 400, "Timed run must be between 30 minutes and 24 hours.")
+		return
+	}
+	if _, err := a.climate.CommandWithDuration(ctx, q.ID, cmd, q.RunSec, actor); err != nil {
 		a.bus.Emit(ctx, events.Event{Severity: model.SevNotice, Category: "mobile.rejected", Actor: actor, Target: q.ID, Message: "Phone cooler command rejected: " + secrets.RedactString(err.Error())})
 		fail(w, 409, phoneError(err))
+		return
+	}
+	st, err := a.mobileStatus(ctx)
+	if err != nil {
+		respond(w, 200, object{"ok": true})
+		return
+	}
+	respond(w, 200, st)
+}
+
+// mobileClimateRule updates the four cooling rule settings for a cooler from
+// a paired phone and returns the updated mobile status snapshot.
+func (a *App) mobileClimateRule(w http.ResponseWriter, r *http.Request, p phone) {
+	var q struct {
+		ID string `json:"id"`
+		climate.RulePatch
+	}
+	d := json.NewDecoder(r.Body)
+	d.DisallowUnknownFields()
+	if d.Decode(&q) != nil || d.Decode(new(any)) != io.EOF || strings.TrimSpace(q.ID) == "" {
+		fail(w, 400, "Invalid cooler rule update.")
+		return
+	}
+	ctx := r.Context()
+	actor := "phone:" + p.Name
+	if _, err := a.climate.UpdateRule(ctx, q.ID, q.RulePatch, actor); err != nil {
+		a.bus.Emit(ctx, events.Event{Severity: model.SevNotice, Category: "mobile.rejected", Actor: actor, Target: q.ID, Message: "Phone cooler rule rejected: " + secrets.RedactString(err.Error())})
+		fail(w, 400, phoneError(err))
 		return
 	}
 	st, err := a.mobileStatus(ctx)

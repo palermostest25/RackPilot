@@ -75,10 +75,13 @@ class LogicTest {
         assertTrue(status("""{"routine":{}}""").hero(now) is Hero.NoRoutine)
         val unarmed = status("{" + base.replace("\"armed\":true,\"routine\"", "\"armed\":false,\"routine\"") + "}").hero(now) as Hero.Scheduled
         assertTrue(unarmed.dryRun)
-        val withOutage = status("""{$base,"outage":{"id":"d1","name":"Rack UPS","armed":true,"grace_min":5,"min_charge_pct":60,"min_runtime_min":15,"max_outage_min":10,"cancel_if_mains_returns":true,"recovery_mode":"previous","recovery_stable_min":5,"min_recharge_pct":50},"climate":[{"id":"coolzy","name":"Coolzy","model":"P110M","on":true,"mode":"auto","reachable":true,"can_control":true,"power_w":212.4,"today_wh":850,"month_wh":12000,"temperature_c":32.4,"on_above_c":32,"off_at_or_below_c":30,"min_on_sec":14400,"reason":"Cooling at 32.4 °C","health":"ok","health_reason":""}]}""")
+        val withOutage = status("""{$base,"outage":{"id":"d1","name":"Rack UPS","armed":true,"grace_min":5,"min_charge_pct":60,"min_runtime_min":15,"max_outage_min":10,"cancel_if_mains_returns":true,"recovery_mode":"previous","recovery_stable_min":5,"min_recharge_pct":50},"climate":[{"id":"coolzy","name":"Coolzy","model":"P110M","on":true,"mode":"on","reachable":true,"can_control":true,"can_run_timer":true,"can_configure":true,"run_until":"2026-12-20T08:00:00Z","power_w":212.4,"today_wh":850,"month_wh":12000,"temperature_c":32.4,"on_above_c":32,"off_at_or_below_c":30,"min_on_sec":14400,"auto_armed":true,"automation_armed":true,"reason":"Timed run","health":"ok","health_reason":""}]}""")
         assertEquals("Below 60% or 15 min · auto-starts at 50%", withOutage.outage?.summary())
         assertEquals("coolzy", withOutage.climate.firstOrNull()?.id)
         assertEquals(212.4, withOutage.climate.firstOrNull()?.powerW)
+        assertEquals(true, withOutage.climate.firstOrNull()?.canRunTimer)
+        assertEquals(true, withOutage.climate.firstOrNull()?.canConfigure)
+        assertEquals("2026-12-20T08:00:00Z", withOutage.climate.firstOrNull()?.runUntil)
     }
 
     @Test
@@ -99,7 +102,8 @@ class LogicTest {
     fun talksToTheApi() = runBlocking {
         MockWebServer().use { server ->
             server.enqueue(MockResponse.Builder().body("""{"token":"rpm_x","id":"phone_1","name":"Pixel"}""").build())
-            server.enqueue(MockResponse.Builder().body("""{"climate":[{"id":"coolzy","name":"Coolzy","on":true,"reachable":true,"can_control":true}]}""").build())
+            server.enqueue(MockResponse.Builder().body("""{"climate":[{"id":"coolzy","name":"Coolzy","on":true,"mode":"on","run_until":"2026-12-20T08:00:00Z","reachable":true,"can_control":true,"can_run_timer":true,"can_configure":true}]}""").build())
+            server.enqueue(MockResponse.Builder().body("""{"climate":[{"id":"coolzy","name":"Coolzy","on":false,"on_above_c":31.5,"off_at_or_below_c":29.5,"min_on_sec":7200,"auto_armed":true,"reachable":true,"can_control":true,"can_run_timer":true,"can_configure":true}]}""").build())
             server.enqueue(MockResponse.Builder().code(401).body("""{"error":"This phone is no longer paired"}""").build())
             server.start()
             val base = server.url("/").toString().trimEnd('/')
@@ -107,11 +111,18 @@ class LogicTest {
             val req = server.takeRequest()
             assertEquals("/api/v1/mobile/pair", req.url.encodedPath)
             assertTrue(req.body!!.utf8().contains("\"platform\":\"android\""))
-            val clStatus = Api(base, "rpm_x", null).climate("coolzy", "on")
+            val clStatus = Api(base, "rpm_x", null).climate("coolzy", "on", runSec = 7200)
             assertEquals(true, clStatus.climate.first().on)
             val clReq = server.takeRequest()
             assertEquals("/api/v1/mobile/climate", clReq.url.encodedPath)
-            assertTrue(clReq.body!!.utf8().contains("\"command\":\"on\""))
+            val clBody = clReq.body!!.utf8()
+            assertTrue(clBody.contains("\"command\":\"on\"") && clBody.contains("\"run_sec\":7200"))
+            val ruleStatus = Api(base, "rpm_x", null).climateRule("coolzy", 31.5, 29.5, 7200, true)
+            assertEquals(31.5, ruleStatus.climate.first().onAboveC, 0.001)
+            val ruleReq = server.takeRequest()
+            assertEquals("/api/v1/mobile/climate/rule", ruleReq.url.encodedPath)
+            val ruleBody = ruleReq.body!!.utf8()
+            assertTrue(ruleBody.contains("\"on_above_c\":31.5") && ruleBody.contains("\"auto_armed\":true"))
             try {
                 Api(base, "rpm_x", null).status()
                 fail("expected 401")
