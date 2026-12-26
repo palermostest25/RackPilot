@@ -301,6 +301,8 @@ func (s *Service) publish(ctx context.Context, n model.Notifier, e events.Event)
 		}
 	case "summary.daily":
 		msg = e.Message
+	case "climate.auto_on", "climate.auto_off", "climate.fault":
+		msg = e.Message
 	case "notification.test":
 		msg = "Test notification. Open the controller over your trusted network."
 	}

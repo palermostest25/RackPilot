@@ -66,6 +66,10 @@ var migrations = []string{
 	CREATE TABLE devices (
 		id TEXT PRIMARY KEY, name TEXT NOT NULL, platform TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE,
 		created_by TEXT NOT NULL, created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL DEFAULT 0);`,
+	// Scoped service tokens for peer integrations (e.g. RackLume reading/controlling climate).
+	`CREATE TABLE service_tokens (
+		id TEXT PRIMARY KEY, name TEXT NOT NULL, scope TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE,
+		created_by TEXT NOT NULL, created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL DEFAULT 0);`,
 }
 
 // SchemaVersion is the highest migration this binary understands.

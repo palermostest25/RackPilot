@@ -184,6 +184,7 @@ const routes = [
   ["startup", "Startup complete", true],
   ["failure", "Night routine blocked or failed", true],
   ["ups", "UPS and outlet events", false],
+  ["climate", "Cooler and climate events", false],
   ["changes", "Schedule changes", false],
   ["progress", "Job progress and step details", false],
   ["activity", "Sign-ins and controller activity", false],

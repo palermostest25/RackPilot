@@ -339,7 +339,9 @@ const (
 	KindRoute       = "route"
 	KindTariff      = "tariff"
 	KindGroup       = "group"
-	KindOutlet      = "outlet"
+	KindOutlet        = "outlet"
+	KindClimateDevice = "climate_device"
+	KindClimateState  = "climate_state"
 )
 
 // Put inserts or replaces a JSON document.

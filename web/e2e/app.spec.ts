@@ -3,6 +3,7 @@ import { expect, test, type Page } from "@playwright/test";
 const pages: [string, string][] = [
   ["overview", "Overview"],
   ["outage", "Power outage"],
+  ["climate", "Cooler"],
   ["phones", "Phone app"],
   ["systems", "Systems"],
   ["ups", "UPS & outlets"],
@@ -207,7 +208,7 @@ test("shared pages keep the selected menu and align test results with the title"
  await page.getByRole("link",{name:"View details"}).click()
  await expect(page.locator("h1")).toHaveText("Activity")
  await page.reload()
- await expect(page.locator("nav a")).toHaveCount(6)
+ await expect(page.locator("nav a")).toHaveCount(7)
  await expect(page.getByRole("button",{name:"Simple",exact:true})).toHaveAttribute("aria-pressed","true")
  await page.getByRole("button",{name:"Expert",exact:true}).click()
  await expect(page.locator("h1")).toHaveText("Overview")
@@ -216,7 +217,7 @@ test("shared pages keep the selected menu and align test results with the title"
  await page.locator("nav").getByRole("button",{name:"Advanced",exact:true}).click()
  await expect(page.locator("nav a[href='#ups']")).toHaveCount(1)
  if(test.info().project.name==="phone")await page.getByRole("button",{name:"Close menu"}).click()
- for(const title of ["Night routine","Power outage","Test run","Activity","Add host","Phone app"]){
+ for(const title of ["Night routine","Power outage","Cooler","Test run","Activity","Add host","Phone app"]){
    await go(title)
    await expect(page.locator("nav a[href='#systems']")).toHaveCount(1)
    await expect(page.getByRole("button",{name:"Expert",exact:true})).toHaveAttribute("aria-pressed","true")
@@ -375,4 +376,21 @@ test("power outage settings are accessible in Simple view and save cleanly",asyn
  expect(saved?.value?.policy?.recovery_stable_sec).toBe(480)
  expect(saved?.value?.policy?.min_recharge_pct).toBe(65)
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width)
+})
+
+test("cooler screen displays status, power, temperature and supports on/off/auto",async({page})=>{
+ const errors=watch(page)
+ await page.goto("/#climate")
+ await expect(page.locator("h1")).toHaveText("Cooler")
+ await expect(page.getByRole("heading",{name:"Coolzy"})).toBeVisible()
+ await expect(page.getByText("30.8 °C",{exact:true})).toBeVisible()
+ await page.getByRole("button",{name:"Turn on"}).click()
+ await expect(page.getByText("212.4 W",{exact:true})).toBeVisible()
+ await expect(page.getByText(/minimum run/i).first()).toBeVisible()
+ await page.getByRole("button",{name:"Turn off"}).click()
+ await expect(page.getByText(/Off manually/i)).toBeVisible()
+ await page.getByRole("button",{name:"Auto"}).click()
+ await expect(page.getByText(/Off at 30\.8 °C/i)).toBeVisible()
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width)
+ expect(errors).toEqual([])
 })

@@ -111,6 +111,7 @@ func (a *App) registerMobile() {
 	a.mux.HandleFunc("POST /api/v1/mobile/routine", a.phoneAuth(a.mobileRoutine))
 	a.mux.HandleFunc("POST /api/v1/mobile/schedule", a.phoneAuth(a.mobileSchedule))
 	a.mux.HandleFunc("POST /api/v1/mobile/outage", a.phoneAuth(a.mobileOutage))
+	a.mux.HandleFunc("POST /api/v1/mobile/climate", a.phoneAuth(a.mobileClimate))
 	a.mux.HandleFunc("POST /api/v1/mobile/unpair", a.phoneAuth(func(w http.ResponseWriter, r *http.Request, p phone) {
 		_, _ = a.st.DB.ExecContext(r.Context(), "DELETE FROM devices WHERE id=?", p.ID)
 		a.bus.Emit(r.Context(), events.Event{Severity: model.SevNotice, Category: "mobile.unpaired", Actor: "phone:" + p.Name, Message: "Phone " + p.Name + " unpaired itself"})
@@ -502,6 +503,7 @@ func (a *App) mobileStatus(ctx context.Context) (object, error) {
 			"min_recharge_pct":        int(math.Round(d.Policy.MinRechargePct)),
 		}
 	}
+	out["climate"] = a.climate.Snapshots(ctx)
 	return out, nil
 }
 
@@ -820,6 +822,37 @@ func (a *App) mobileOutage(w http.ResponseWriter, r *http.Request, p phone) {
 	}
 	a.bus.Emit(ctx, events.Event{Severity: model.SevNotice, Category: "domain.updated", Actor: actor, Target: next.ID,
 		Message: "Power outage settings for " + next.Name + " updated by " + actor})
+	st, err := a.mobileStatus(ctx)
+	if err != nil {
+		respond(w, 200, object{"ok": true})
+		return
+	}
+	respond(w, 200, st)
+}
+
+// mobileClimate sends on/off/auto to a cooler from a paired phone and returns
+// the updated mobile status snapshot.
+func (a *App) mobileClimate(w http.ResponseWriter, r *http.Request, p phone) {
+	var q struct {
+		ID      string `json:"id"`
+		Command string `json:"command"`
+	}
+	if err := decode(r, &q); err != nil {
+		fail(w, 400, err.Error())
+		return
+	}
+	ctx := r.Context()
+	actor := "phone:" + p.Name
+	cmd := strings.ToLower(strings.TrimSpace(q.Command))
+	if cmd != "on" && cmd != "off" && cmd != "auto" {
+		fail(w, 400, "Choose on, off, or auto.")
+		return
+	}
+	if _, err := a.climate.Command(ctx, q.ID, cmd, actor); err != nil {
+		a.bus.Emit(ctx, events.Event{Severity: model.SevNotice, Category: "mobile.rejected", Actor: actor, Target: q.ID, Message: "Phone cooler command rejected: " + secrets.RedactString(err.Error())})
+		fail(w, 409, phoneError(err))
+		return
+	}
 	st, err := a.mobileStatus(ctx)
 	if err != nil {
 		respond(w, 200, object{"ok": true})

@@ -154,6 +154,35 @@ struct AlertRoutes: Codable, Equatable {
     }
 }
 
+struct ClimateDevice: Codable, Equatable, Identifiable {
+    var id: String
+    var name: String
+    var model: String?
+    var on: Bool?
+    var mode: String?
+    var reachable: Bool = false
+    var canControl: Bool = false
+    var powerW: Double?
+    var todayWh: Double?
+    var monthWh: Double?
+    var temperatureC: Double?
+    var temperatureAt: String?
+    var onAboveC: Double?
+    var offAtOrBelowC: Double?
+    var minOnSec: Int?
+    var onSince: String?
+    var minOnUntil: String?
+    var autoPausedUntil: String?
+    var minOffUntil: String?
+    var reason: String?
+    var health: String?
+    var healthReason: String?
+    var sampledAt: String?
+    var autoArmed: Bool?
+    var automationArmed: Bool?
+    var temperatureStale: Bool?
+}
+
 struct Status: Codable, Equatable {
     var alerts: AlertRoutes?
     var routes: AlertRoutes { alerts ?? AlertRoutes() }
@@ -170,6 +199,7 @@ struct Status: Codable, Equatable {
     var guests: Guests?
     var ups: Ups?
     var outage: OutageConfig?
+    var climate: [ClimateDevice]?
 
     var zone: TimeZone { timezone.flatMap(TimeZone.init(identifier:)) ?? .current }
 

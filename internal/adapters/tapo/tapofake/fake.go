@@ -40,6 +40,8 @@ type Device struct {
 	Calls []string
 	// Unsupported makes handshake1 answer 404 (newer TPAP-only firmware).
 	Unsupported bool
+	// HandshakeStatus overrides handshake1's HTTP status when non-zero (e.g. 403).
+	HandshakeStatus int
 	// IgnoreSwitch acknowledges set_device_info without changing state.
 	IgnoreSwitch bool
 	// ExpireNext makes the next request answer 403 once.
@@ -75,6 +77,9 @@ func (f *Device) On() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.on }
 // SetOn changes the relay state as if pressed by hand.
 func (f *Device) SetOn(v bool) { f.mu.Lock(); f.on = v; f.mu.Unlock() }
 
+// SetPowerMW changes the metered draw reported by get_energy_usage when on.
+func (f *Device) SetPowerMW(v float64) { f.mu.Lock(); f.powerMW = v; f.mu.Unlock() }
+
 // Methods returns a copy of the recorded calls.
 func (f *Device) Methods() []string {
 	f.mu.Lock()
@@ -92,6 +97,10 @@ func (f *Device) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.URL.Path {
 	case "/app/handshake1":
+		if f.HandshakeStatus != 0 {
+			w.WriteHeader(f.HandshakeStatus)
+			return
+		}
 		if f.Unsupported || len(body) != 16 {
 			http.NotFound(w, r)
 			return

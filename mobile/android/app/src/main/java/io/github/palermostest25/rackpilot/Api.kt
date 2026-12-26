@@ -160,6 +160,36 @@ data class AlertRoutes(
 }
 
 @Serializable
+data class ClimateDevice(
+    val id: String,
+    val name: String,
+    val model: String = "",
+    val on: Boolean? = null,
+    val mode: String = "auto",
+    val reachable: Boolean = false,
+    @SerialName("can_control") val canControl: Boolean = false,
+    @SerialName("power_w") val powerW: Double? = null,
+    @SerialName("today_wh") val todayWh: Double? = null,
+    @SerialName("month_wh") val monthWh: Double? = null,
+    @SerialName("temperature_c") val temperatureC: Double? = null,
+    @SerialName("temperature_at") val temperatureAt: String? = null,
+    @SerialName("on_above_c") val onAboveC: Double = 32.0,
+    @SerialName("off_at_or_below_c") val offAtOrBelowC: Double = 30.0,
+    @SerialName("min_on_sec") val minOnSec: Int = 14400,
+    @SerialName("on_since") val onSince: String? = null,
+    @SerialName("min_on_until") val minOnUntil: String? = null,
+    @SerialName("auto_paused_until") val autoPausedUntil: String? = null,
+    @SerialName("min_off_until") val minOffUntil: String? = null,
+    val reason: String = "",
+    val health: String = "ok",
+    @SerialName("health_reason") val healthReason: String = "",
+    @SerialName("sampled_at") val sampledAt: String? = null,
+    @SerialName("auto_armed") val autoArmed: Boolean = false,
+    @SerialName("automation_armed") val automationArmed: Boolean = false,
+    @SerialName("temperature_stale") val temperatureStale: Boolean = false,
+)
+
+@Serializable
 data class Status(
     val alerts: AlertRoutes = AlertRoutes(),
     @SerialName("server_time") val serverTime: String = "",
@@ -175,6 +205,7 @@ data class Status(
     val guests: Guests = Guests(),
     val ups: Ups? = null,
     val outage: OutageConfig? = null,
+    val climate: List<ClimateDevice> = emptyList(),
 )
 
 @Serializable
@@ -324,6 +355,14 @@ class Api(private val base: String, private val token: String?, pin: String?) {
             put("min_recharge_pct", cfg.minRechargePct)
         }
         return decode(call("POST", "outage", body))
+    }
+
+    suspend fun climate(id: String, command: String): Status {
+        val body = buildJsonObject {
+            put("id", id)
+            put("command", command)
+        }
+        return decode(call("POST", "climate", body))
     }
 
     suspend fun unpair() {

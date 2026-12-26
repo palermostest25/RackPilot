@@ -131,6 +131,10 @@ struct API {
         return try Status.decode(try await call("POST", "outage", body))
     }
 
+    func climate(id: String, command: String) async throws -> Status {
+        try Status.decode(try await call("POST", "climate", ["id": id, "command": command]))
+    }
+
     func unpair() async { _ = try? await call("POST", "unpair", [:]) }
 
     /// The certificate a controller presents, for manual pairing. Sends no request body.

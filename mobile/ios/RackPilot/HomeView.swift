@@ -132,6 +132,11 @@ struct HomeView: View {
             asleepControls(status, wakeKey: wakeKey, wake: wake, wakePlanned: wakePlanned)
         }
         Tiles(status: status)
+        ForEach(status.climate ?? []) { device in
+            CoolerTile(device: device, now: now, busy: model.busy != nil) { cmd in
+                model.climateCommand(id: device.id, name: device.name, command: cmd)
+            }
+        }
         if let r = status.routine, !r.id.isEmpty {
             ScheduleTile(routine: r, disabled: model.busy != nil) { showSchedule = true }
         }
@@ -516,6 +521,115 @@ struct Tiles: View {
         VStack(alignment: .leading) {
             Text(value).font(.title3.weight(.semibold)).monospacedDigit()
             Text(label).font(.caption2).foregroundStyle(.secondary)
+        }
+    }
+}
+
+struct CoolerTile: View {
+    var device: ClimateDevice
+    var now: Date
+    var busy: Bool
+    var send: (String) -> Void
+
+    private func energy(_ wh: Double?) -> String {
+        guard let wh else { return "—" }
+        return wh >= 1000 ? String(format: "%.2f kWh", wh / 1000) : "\(Int(wh.rounded())) Wh"
+    }
+
+    var body: some View {
+        let on = device.on == true
+        let statusText = !device.reachable ? "Unreachable" : on ? "On" : "Off"
+        let statusColor: Color = !device.reachable ? .bad : on ? .good : .secondary
+        let minUntil = parseTime(device.minOnUntil)
+        let pauseUntil = parseTime(device.autoPausedUntil)
+        let coolUntil = parseTime(device.minOffUntil)
+        let timerText: String = {
+            if let d = minUntil, d > now { return human(d.timeIntervalSince(now)) }
+            if let d = pauseUntil, d > now { return human(d.timeIntervalSince(now)) }
+            if let d = coolUntil, d > now { return human(d.timeIntervalSince(now)) }
+            return "Ready"
+        }()
+        let timerLabel: String = {
+            if let d = minUntil, d > now { return "min run left" }
+            if let d = pauseUntil, d > now { return "auto paused" }
+            if let d = coolUntil, d > now { return "cooldown" }
+            if let hi = device.onAboveC, let lo = device.offAtOrBelowC {
+                return ">\(Int(hi))° / ≤\(Int(lo))°"
+            }
+            return "auto"
+        }()
+        let modeTag = (device.mode == "off" && pauseUntil != nil && pauseUntil! > now) ? "Paused"
+            : (device.mode == "on" && minUntil != nil && minUntil! > now) ? "Manual on" : "Auto"
+
+        Tile(icon: "snowflake", title: device.name) {
+            HStack(spacing: 8) {
+                Text(statusText)
+                    .font(.caption2.weight(.semibold))
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(statusColor.opacity(0.18), in: Capsule())
+                    .foregroundStyle(statusColor)
+                Text(modeTag)
+                    .font(.caption2.weight(.semibold))
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(Color.secondary.opacity(0.14), in: Capsule())
+                    .foregroundStyle(.secondary)
+                if let m = device.model, !m.isEmpty {
+                    Text(m).font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            if let h = device.health, h != "ok", let hr = device.healthReason, !hr.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(h == "critical" ? Color.bad : Color.warn)
+                    Text(hr).font(.caption).foregroundStyle(h == "critical" ? Color.bad : Color.warn)
+                }
+                .padding(.top, 2)
+            }
+            HStack(alignment: .bottom, spacing: 18) {
+                stat(device.temperatureC.map { String(format: "%.1f °C", $0) } ?? "—", "rack air")
+                stat(device.powerW.map { "\(Int($0.rounded())) W" } ?? "—", "power")
+                stat(timerText, timerLabel)
+            }
+            .padding(.top, 2)
+            if device.todayWh != nil || device.monthWh != nil {
+                Text("Today \(energy(device.todayWh)) · Month \(energy(device.monthWh))")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+            if let r = device.reason, !r.isEmpty {
+                Text(r).font(.caption).foregroundStyle(.secondary)
+            }
+            if device.canControl {
+                HStack(spacing: 8) {
+                    cmdButton("On", active: device.reachable && on && device.mode == "on") { send("on") }
+                    cmdButton("Off", active: device.reachable && !on && device.mode == "off") { send("off") }
+                    cmdButton("Auto", active: device.mode == "auto" && (pauseUntil == nil || pauseUntil! <= now)) { send("auto") }
+                }
+                .padding(.top, 4)
+            }
+        }
+    }
+
+    private func stat(_ value: String, _ label: String) -> some View {
+        VStack(alignment: .leading) {
+            Text(value).font(.title3.weight(.semibold)).monospacedDigit()
+            Text(label).font(.caption2).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private func cmdButton(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
+        if active {
+            Button(title, action: action)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .frame(maxWidth: .infinity)
+                .disabled(busy)
+        } else {
+            Button(title, action: action)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .frame(maxWidth: .infinity)
+                .disabled(busy)
         }
     }
 }

@@ -37,6 +37,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AcUnit
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CalendarMonth
@@ -54,6 +55,7 @@ import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -187,6 +189,11 @@ fun HomeScreen(model: Model, ui: UiState) {
                         )
                     }
                     Tiles(status)
+                    status.climate.forEach { device ->
+                        CoolerTile(device, now, busy = ui.busy != null) { cmd ->
+                            model.climateCommand(device.id, device.name, cmd)
+                        }
+                    }
                     if (status.routine.id.isNotBlank()) {
                         ScheduleTile(status.routine, enabled = ui.busy == null) { scheduleSheet = true }
                     }
@@ -680,6 +687,114 @@ private fun Tile(icon: ImageVector, title: String, modifier: Modifier, content: 
                 Text(title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             content()
+        }
+    }
+}
+
+@Composable
+private fun CoolerTile(
+    device: io.github.palermostest25.rackpilot.ClimateDevice,
+    now: Instant,
+    busy: Boolean,
+    onCommand: (String) -> Unit,
+) {
+    val isOn = device.on == true
+    val statusText = when {
+        !device.reachable -> "Unreachable"
+        isOn -> "On"
+        else -> "Off"
+    }
+    val statusColor = when {
+        !device.reachable -> Bad
+        isOn -> Good
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val minUntil = instant(device.minOnUntil)
+    val pauseUntil = instant(device.autoPausedUntil)
+    val coolUntil = instant(device.minOffUntil)
+    val timerText = when {
+        minUntil != null && minUntil.isAfter(now) -> Duration.between(now, minUntil).human()
+        pauseUntil != null && pauseUntil.isAfter(now) -> Duration.between(now, pauseUntil).human()
+        coolUntil != null && coolUntil.isAfter(now) -> Duration.between(now, coolUntil).human()
+        else -> "Ready"
+    }
+    val timerLabel = when {
+        minUntil != null && minUntil.isAfter(now) -> "min run left"
+        pauseUntil != null && pauseUntil.isAfter(now) -> "auto paused"
+        coolUntil != null && coolUntil.isAfter(now) -> "cooldown"
+        else -> ">${device.onAboveC.roundToInt()}° / ≤${device.offAtOrBelowC.roundToInt()}°"
+    }
+    val modeTag = when {
+        device.mode == "off" && pauseUntil != null && pauseUntil.isAfter(now) -> "Paused"
+        device.mode == "on" && minUntil != null && minUntil.isAfter(now) -> "Manual on"
+        else -> "Auto"
+    }
+    fun fmtEnergy(wh: Double?): String = when {
+        wh == null -> "—"
+        wh >= 1000 -> "%.2f kWh".format(wh / 1000.0)
+        else -> "${wh.roundToInt()} Wh"
+    }
+
+    Tile(Icons.Rounded.AcUnit, device.name, Modifier.fillMaxWidth()) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                statusText,
+                style = MaterialTheme.typography.labelSmall,
+                color = statusColor,
+                modifier = Modifier.clip(CircleShape).background(statusColor.copy(alpha = 0.16f)).padding(horizontal = 8.dp, vertical = 3.dp),
+            )
+            Text(
+                modeTag,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(horizontal = 8.dp, vertical = 3.dp),
+            )
+            if (device.model.isNotBlank()) {
+                Text(device.model, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        if (device.health != "ok" && device.healthReason.isNotBlank()) {
+            val warnColor = if (device.health == "critical") Bad else Warn
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(Icons.Rounded.WarningAmber, null, Modifier.size(16.dp), tint = warnColor)
+                Text(device.healthReason, style = MaterialTheme.typography.bodySmall, color = warnColor)
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.Bottom, modifier = Modifier.padding(top = 2.dp)) {
+            Stat(device.temperatureC?.let { "%.1f °C".format(it) } ?: "—", "rack air")
+            Stat(device.powerW?.let { "${it.roundToInt()} W" } ?: "—", "power")
+            Stat(timerText, timerLabel)
+        }
+        if (device.todayWh != null || device.monthWh != null) {
+            Text(
+                "Today ${fmtEnergy(device.todayWh)} · Month ${fmtEnergy(device.monthWh)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (device.reason.isNotBlank()) {
+            Text(device.reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (device.canControl) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                val isAuto = device.mode == "auto" && (pauseUntil == null || !pauseUntil.isAfter(now))
+                CoolerCmdButton("On", active = device.reachable && isOn && device.mode == "on", enabled = !busy, Modifier.weight(1f)) { onCommand("on") }
+                CoolerCmdButton("Off", active = device.reachable && !isOn && device.mode == "off", enabled = !busy, Modifier.weight(1f)) { onCommand("off") }
+                CoolerCmdButton("Auto", active = isAuto, enabled = !busy, Modifier.weight(1f)) { onCommand("auto") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CoolerCmdButton(label: String, active: Boolean, enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    if (active) {
+        Button(onClick = onClick, enabled = enabled, modifier = modifier, shape = RoundedCornerShape(14.dp)) {
+            Text(label)
+        }
+    } else {
+        FilledTonalButton(onClick = onClick, enabled = enabled, modifier = modifier, shape = RoundedCornerShape(14.dp)) {
+            Text(label)
         }
     }
 }

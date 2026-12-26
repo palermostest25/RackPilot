@@ -67,6 +67,12 @@ func TestKLAPWrongPasswordAndUnsupported(t *testing.T) {
 	if _, err := c2.Info(ctx); !errors.Is(err, tapo.ErrUnsupported) {
 		t.Fatalf("want unsupported, got %v", err)
 	}
+	f.Unsupported = false
+	f.HandshakeStatus = 403
+	c3, _ := tapo.New(ctx, f.Addr(), "owner@example.invalid", "right")
+	if _, err := c3.Info(ctx); !errors.Is(err, tapo.ErrUnsupported) {
+		t.Fatalf("want HTTP 403 handshake to trigger TPAP fallback (ErrUnsupported on KLAP-only fake), got %v", err)
+	}
 }
 
 func TestKLAPSessionExpiryRehandshakes(t *testing.T) {

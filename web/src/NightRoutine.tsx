@@ -4,6 +4,7 @@ import { api, notify, operator, type Props } from "./shared";
 import { Action, Badge, when } from "./ui";
 import { currentState, failureReason, remainingDelay } from "./routine";
 import { Form, save } from "./ui";
+import { CoolerSummary } from "./Climate";
 
 function GuestStatus({ data, guests }: { data: any; guests: any[] }) {
   const readings = guests.map((g) => ({
@@ -206,6 +207,7 @@ export function DirectRoutine({ data, rule, refresh }: Props & { rule: any }) {
             </span>
           </div>
         ))}
+        <CoolerSummary data={data} />
         <div className="row">
           {live &&
             rule.start_enabled &&

@@ -82,6 +82,9 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.mux.ServeHTTP(w, r)
 		return
 	}
+	if (p == "climate" || strings.HasPrefix(p, "climate/")) && a.serveClimateBearer(w, r, p) {
+		return
+	}
 	write := r.Method == "POST"
 	if !write && r.Method != "GET" {
 		fail(w, 405, "GET or POST required")
@@ -106,15 +109,28 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(w, 403, "invalid CSRF token")
 			return
 		}
-		operator := slices.Contains([]string{"job", "plan", "execute", "test", "emergency"}, p) && u.Role == "operator"
+		_, isClimateCmd := climateCommandID(p)
+		operator := (slices.Contains([]string{"job", "plan", "execute", "test", "emergency"}, p) || isClimateCmd) && u.Role == "operator"
 		if (write && !operator && p != "logout" && p != "reauth" || strings.HasPrefix(p, "fleet/") || strings.HasPrefix(p, "power/") || p == "export" || p == "diagnostics") && !u.admin() || slices.Contains([]string{"user", "backup", "restore", "import"}, p) && u.Role != "owner" {
 			fail(w, 403, "insufficient permissions")
 			return
 		}
-		if write && !a.demo && time.Now().Unix()-u.reauth > int64(a.cfg.Int("auth.reauth_min"))*60 && (slices.Contains([]string{"user", "backup", "restore", "import", "settings", "save", "delete", "routine", "test-run", "phones"}, p) || strings.HasPrefix(p, "power/") || strings.HasPrefix(p, "fleet/") || strings.HasPrefix(p, "thermal/")) {
+		if write && !a.demo && time.Now().Unix()-u.reauth > int64(a.cfg.Int("auth.reauth_min"))*60 && (slices.Contains([]string{"user", "backup", "restore", "import", "settings", "save", "delete", "routine", "test-run", "phones", "tokens"}, p) || strings.HasPrefix(p, "power/") || strings.HasPrefix(p, "fleet/") || strings.HasPrefix(p, "thermal/") || (strings.HasPrefix(p, "climate/") && !isClimateCmd)) {
 			fail(w, 428, "confirm your password")
 			return
 		}
+	}
+	if p == "climate" && !write {
+		a.handleClimateList(w, r)
+		return
+	}
+	if cmdID, ok := climateCommandID(p); ok && write {
+		a.handleClimateCommand(w, r, cmdID, u.Username)
+		return
+	}
+	if strings.HasPrefix(p, "climate/") && write {
+		a.handleClimateAdmin(w, r, p, u)
+		return
 	}
 	if strings.HasPrefix(p, "fleet/") || strings.HasPrefix(p, "power/") || strings.HasPrefix(p, "insights/") || strings.HasPrefix(p, "thermal/") {
 		a.mux.ServeHTTP(w, r)
@@ -241,6 +257,7 @@ func (a *App) state(ctx context.Context, u user) (object, error) {
 	o["events"] = append([]events.Event{}, ev...)
 	o["power"] = a.power.Snapshot()
 	o["insights"] = a.insights.Snapshot()
+	o["climate"] = a.climate.Snapshots(ctx)
 	users := []user{}
 	if u.Role == "owner" {
 		rows, e := a.st.DB.QueryContext(ctx, "SELECT username,role FROM users ORDER BY username")
@@ -261,6 +278,10 @@ func (a *App) state(ctx context.Context, u user) (object, error) {
 		if o["phones"], e = listPhones(ctx, a.st); e != nil {
 			return nil, e
 		}
+		if o["tokens"], e = listTokens(ctx, a.st); e != nil {
+			return nil, e
+		}
+		o["climate_configs"] = a.climate.Configs(ctx)
 	}
 	return o, nil
 }
@@ -309,6 +330,8 @@ func (a *App) mutate(r *http.Request, p string, u user) (any, error) {
 		return a.routine(r)
 	case "phones":
 		return a.phones(r, u)
+	case "tokens":
+		return a.tokens(r, u)
 	case "import":
 		return a.importConfig(r)
 	case "save", "delete":

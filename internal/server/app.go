@@ -18,6 +18,7 @@ import (
 	"github.com/palermostest25/RackPilot/internal/adapters/builtin"
 	"github.com/palermostest25/RackPilot/internal/adapters/sim"
 	"github.com/palermostest25/RackPilot/internal/adapters/wol"
+	"github.com/palermostest25/RackPilot/internal/climate"
 	"github.com/palermostest25/RackPilot/internal/engine"
 	"github.com/palermostest25/RackPilot/internal/events"
 	"github.com/palermostest25/RackPilot/internal/fleet"
@@ -45,6 +46,7 @@ type App struct {
 	sc                        *engine.Scheduler
 	power                     *power.Service
 	insights                  *insights.Service
+	climate                   *climate.Service
 	mux                       *http.ServeMux
 	demo                      bool
 	world                     *sim.World
@@ -117,6 +119,12 @@ func New(parent context.Context, st *store.Store, v *secrets.Vault, opt Options)
 	}
 	a.insights = insights.New(st, v, a.bus, cfg, a.sc, opt.Demo)
 	a.insights.Register(a.mux)
+	a.climate = climate.New(st, v, a.bus, ex.Armed, opt.Demo)
+	if opt.Demo {
+		if err := a.climate.SeedDemo(parent); err != nil {
+			return nil, err
+		}
+	}
 	th := thermal.New(parent, st, v, opt.Demo)
 	th.Register(a.mux)
 	a.registerMobile()
@@ -128,7 +136,7 @@ func New(parent context.Context, st *store.Store, v *secrets.Vault, opt Options)
 		ex.Wait()
 		return nil, err
 	}
-	for _, fn := range []func(context.Context){a.power.Run, a.insights.Run, th.Run, a.sc.Run, a.observe, a.maintenance} {
+	for _, fn := range []func(context.Context){a.power.Run, a.insights.Run, a.climate.Run, th.Run, a.sc.Run, a.observe, a.maintenance} {
 		a.wg.Go(func() { fn(ctx) })
 	}
 	a.audit("controller.started", "controller", "Controller started and journal checked")

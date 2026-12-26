@@ -181,6 +181,35 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func climateCommand(id: String, name: String, command: String) {
+        guard busy == nil, let p = Store.pairing else { return }
+        busy = "climate:\(id):\(command)"
+        let done = command == "on" ? "\(name) turned on" : command == "off" ? "\(name) turned off" : "\(name) set to auto"
+        Task {
+            do {
+                let s = try await p.api.climate(id: id, command: command)
+                guard p == Store.pairing else { busy = nil; return }
+                Store.lastStatus = s
+                withAnimation(.snappy) { status = s }
+                updated = Date()
+                error = nil
+                toast = done
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+            } catch let e as APIError where e.unauthorized {
+                if Store.pairing == p {
+                    Alerts.forget()
+                    paired = false
+                    status = nil
+                    error = e.message
+                }
+            } catch {
+                toast = error.localizedDescription
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
+            }
+            busy = nil
+        }
+    }
+
     func pair(_ link: PairLink, approvedPin: String? = nil) {
         guard !paired, busy == nil else { return }
         busy = "pair"

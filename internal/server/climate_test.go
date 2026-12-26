@@ -1,0 +1,190 @@
+// SPDX-License-Identifier: Apache-2.0
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/palermostest25/RackPilot/internal/adapters/tapo/tapofake"
+	"github.com/palermostest25/RackPilot/internal/netx"
+)
+
+func bearerReq(t *testing.T, a *App, method, path, tok string, body any, want int) map[string]any {
+	t.Helper()
+	var buf bytes.Buffer
+	if body != nil {
+		_ = json.NewEncoder(&buf).Encode(body)
+	}
+	req := httptest.NewRequest(method, "https://rackpilot.example.invalid/api/v1/"+path, &buf)
+	if tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	rec := httptest.NewRecorder()
+	a.ServeHTTP(rec, req)
+	if rec.Code != want {
+		t.Fatalf("%s %s: status %d want %d body=%s", method, path, rec.Code, want, rec.Body.String())
+	}
+	var out map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	return out
+}
+
+func TestClimateContractTokensAndMobile(t *testing.T) {
+	old := netx.BlockLoopback.Swap(false)
+	defer netx.BlockLoopback.Store(old)
+
+	plug := tapofake.New("owner@example.invalid", "tapo-pass", false)
+	plug.SetPowerMW(212400)
+	t.Cleanup(plug.Close)
+
+	sensor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"temperature": 31.2,
+			"observedAt":  time.Now().UTC().Add(-time.Minute).Format(time.RFC3339),
+			"intervalSec": 900,
+			"ok":          true,
+		})
+	}))
+	t.Cleanup(sensor.Close)
+
+	b := rig(t, false)
+	raw, _ := os.ReadFile(filepath.Join(b.a.st.Dir, "setup-token"))
+	b.call(t, "setup", object{"username": "owner", "password": token(), "token": string(bytes.TrimSpace(raw))}, 200)
+	viewerCreds := object{"username": "viewer1", "password": token(), "role": "viewer"}
+	opCreds := object{"username": "oper1", "password": token(), "role": "operator"}
+	b.call(t, "user", viewerCreds, 200)
+	b.call(t, "user", opCreds, 200)
+
+	viewer := &browser{a: b.a, origin: b.origin}
+	viewer.call(t, "login", viewerCreds, 200)
+	oper := &browser{a: b.a, origin: b.origin}
+	oper.call(t, "login", opCreds, 200)
+
+	// Read-only probe via connect endpoint.
+	probe := b.call(t, "climate/connect", object{"host": plug.Addr(), "username": "owner@example.invalid", "password": "tapo-pass"}, 200)
+	if probe["model"] != "P110M" || probe["nickname"] != "Rack plug" {
+		t.Fatalf("unexpected probe: %v", probe)
+	}
+
+	// Test sensor endpoint.
+	tRes := b.call(t, "climate/test-temp", object{"temp_url": sensor.URL + "/"}, 200)
+	if tRes["ok"] != true {
+		t.Fatalf("unexpected temp probe: %v", tRes)
+	}
+
+	// Viewer and operator cannot save cooler config.
+	devCfg := object{
+		"device": object{
+			"id":               "coolzy",
+			"name":             "Coolzy",
+			"host":             plug.Addr(),
+			"temp_url":         sensor.URL + "/",
+			"on_above_c":       32,
+			"off_at_or_below_c": 30,
+			"min_on_sec":       14400,
+			"auto_armed":       true,
+		},
+		"username": "owner@example.invalid",
+		"password": "tapo-pass",
+	}
+	viewer.call(t, "climate/save", devCfg, 403)
+	oper.call(t, "climate/save", devCfg, 403)
+
+	// Arming requires ARM confirmation.
+	b.call(t, "climate/save", devCfg, 400)
+	devCfg["confirm"] = "ARM"
+	b.call(t, "climate/save", devCfg, 200)
+
+	// Viewer can read climate, cannot send commands; operator can send commands.
+	viewer.call(t, "climate", nil, 200)
+	viewer.call(t, "climate/coolzy/command", object{"command": "on"}, 403)
+	oper.call(t, "climate/coolzy/command", object{"command": "on"}, 200)
+	if !plug.On() {
+		t.Fatal("operator command did not turn plug on")
+	}
+
+	// Create scoped service token for RackLume.
+	created := b.call(t, "tokens", object{"action": "create", "name": "RackLume", "scope": "climate"}, 200)
+	svcTok, _ := created["token"].(string)
+	tokID := created["item"].(map[string]any)["id"].(string)
+	if svcTok == "" || tokID == "" {
+		t.Fatalf("missing token in response: %v", created)
+	}
+
+	// Service token reads exact rackpilot.climate/v1 contract.
+	got := bearerReq(t, b.a, "GET", "climate", svcTok, nil, 200)
+	if got["schema"] != "rackpilot.climate/v1" {
+		t.Fatalf("schema = %v", got["schema"])
+	}
+	devs, ok := got["devices"].([]any)
+	if !ok || len(devs) != 1 {
+		t.Fatalf("devices = %v", got["devices"])
+	}
+	d0 := devs[0].(map[string]any)
+	for _, key := range []string{
+		"id", "name", "model", "on", "mode", "reachable", "can_control",
+		"power_w", "today_wh", "month_wh", "temperature_c", "temperature_at",
+		"on_above_c", "off_at_or_below_c", "min_on_sec", "on_since", "min_on_until",
+		"auto_paused_until", "reason", "health", "health_reason", "sampled_at",
+	} {
+		if _, exists := d0[key]; !exists {
+			t.Fatalf("missing contract key %q in %v", key, d0)
+		}
+	}
+	if d0["id"] != "coolzy" || d0["on"] != true || d0["reachable"] != true || d0["power_w"] != 212.4 {
+		t.Fatalf("unexpected device snapshot: %v", d0)
+	}
+
+	// Service token can send off / auto / on and gets updated snapshot.
+	offSnap := bearerReq(t, b.a, "POST", "climate/coolzy/command", svcTok, object{"command": "off"}, 200)
+	if offSnap["on"] != false || offSnap["mode"] != "off" || offSnap["auto_paused_until"] == nil || plug.On() {
+		t.Fatalf("service token off failed: %v", offSnap)
+	}
+	autoSnap := bearerReq(t, b.a, "POST", "climate/coolzy/command", svcTok, object{"command": "auto"}, 200)
+	if autoSnap["mode"] != "auto" || autoSnap["auto_paused_until"] != nil {
+		t.Fatalf("service token auto failed: %v", autoSnap)
+	}
+	bearerReq(t, b.a, "POST", "climate/coolzy/command", svcTok, object{"command": "bogus"}, 400)
+	bearerReq(t, b.a, "POST", "climate/missing/command", svcTok, object{"command": "on"}, 404)
+
+	// Service token is strictly scoped: denied on every other endpoint!
+	bearerReq(t, b.a, "GET", "state", svcTok, nil, 401)
+	bearerReq(t, b.a, "GET", "mobile/status", svcTok, nil, 401)
+	bearerReq(t, b.a, "POST", "climate/save", svcTok, devCfg, 403)
+	bearerReq(t, b.a, "POST", "settings", svcTok, object{"values": object{}}, 403)
+
+	// Pair a phone and verify mobile status & command.
+	b.call(t, "settings", object{"values": object{"general.base_url": "https://rackpilot.example.invalid:8787"}}, 200)
+	paired := b.call(t, "phones", object{"action": "pair"}, 200)
+	pRes := bearerReq(t, b.a, "POST", "mobile/pair", "", object{"code": paired["code"], "name": "iPhone", "platform": "ios"}, 200)
+	phoneTok := pRes["token"].(string)
+	mStatus := bearerReq(t, b.a, "GET", "mobile/status", phoneTok, nil, 200)
+	if cl, ok := mStatus["climate"].([]any); !ok || len(cl) != 1 {
+		t.Fatalf("mobile/status missing climate: %v", mStatus["climate"])
+	}
+	mAfter := bearerReq(t, b.a, "POST", "mobile/climate", phoneTok, object{"id": "coolzy", "command": "on"}, 200)
+	if !plug.On() || mAfter["climate"].([]any)[0].(map[string]any)["on"] != true {
+		t.Fatalf("mobile/climate on failed: %v", mAfter["climate"])
+	}
+
+	// Revoke service token -> immediately rejected with 401.
+	b.call(t, "tokens", object{"action": "revoke", "id": tokID}, 200)
+	bearerReq(t, b.a, "GET", "climate", svcTok, nil, 401)
+
+	// Reauth check (428) on admin climate/save and tokens.
+	b.a.st.DB.Exec("UPDATE sessions SET reauth_at=0")
+	b.call(t, "tokens", object{"action": "create", "name": "Another", "scope": "climate"}, 428)
+	b.call(t, "climate/save", devCfg, 428)
+
+	// Verify cooler never created any engine jobs or rack outlets.
+	var jobs int
+	if err := b.a.st.DB.QueryRow("SELECT count(*) FROM jobs").Scan(&jobs); err != nil || jobs != 0 {
+		t.Fatalf("cooler created engine jobs: %d %v", jobs, err)
+	}
+}

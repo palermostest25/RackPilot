@@ -40,8 +40,10 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual(aPlanned?.clock(perth), "06:00")
         XCTAssertEqual(try status(#"{"routine":{}}"#).hero, .noRoutine)
         // A cached status survives a round trip through storage.
-        let s = try status(#"{\#(base),"ups":{"runtime_s":2460,"load_w":231},"outage":{"id":"d1","name":"Rack UPS","armed":true,"grace_min":5,"min_charge_pct":60,"min_runtime_min":15,"max_outage_min":10,"cancel_if_mains_returns":true,"recovery_mode":"previous","recovery_stable_min":5,"min_recharge_pct":50}}"#)
+        let s = try status(#"{\#(base),"ups":{"runtime_s":2460,"load_w":231},"outage":{"id":"d1","name":"Rack UPS","armed":true,"grace_min":5,"min_charge_pct":60,"min_runtime_min":15,"max_outage_min":10,"cancel_if_mains_returns":true,"recovery_mode":"previous","recovery_stable_min":5,"min_recharge_pct":50},"climate":[{"id":"coolzy","name":"Coolzy","model":"P110M","on":true,"mode":"auto","reachable":true,"can_control":true,"power_w":212.4,"today_wh":850,"month_wh":12000,"temperature_c":32.4,"on_above_c":32,"off_at_or_below_c":30,"min_on_sec":14400,"reason":"Cooling at 32.4 °C","health":"ok","health_reason":""}]}"#)
         XCTAssertEqual(s.outage?.summary, "Below 60% or 15 min · auto-starts at 50%")
+        XCTAssertEqual(s.climate?.first?.id, "coolzy")
+        XCTAssertEqual(s.climate?.first?.powerW, 212.4)
         XCTAssertEqual(try Status.decode(s.encoded()!), s)
     }
 
