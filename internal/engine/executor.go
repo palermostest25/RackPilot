@@ -472,8 +472,10 @@ func (e *Executor) finishIfDone(ctx context.Context, id string) bool {
 		return true
 	}
 	if counts[StepBlocked] > 0 {
-		// Blocked jobs stay open for operator retry/skip.
-		if j.State != JobBlocked {
+		// Blocked jobs stay open for operator retry/skip. A job already marked
+		// blocked while other steps were still running has no summary yet: it
+		// still needs one, and its notification.
+		if j.State != JobBlocked || j.Summary == "" {
 			_ = SetJobState(ctx, e.St, id, JobBlocked, summary, nil, nil)
 			e.Bus.Emit(ctx, events.Event{Severity: model.SevWarning, Category: "job.blocked", JobID: id, Message: fmt.Sprintf("%s job needs attention: %s", j.Kind, summary)})
 		}

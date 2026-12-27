@@ -49,6 +49,10 @@ class ScreenshotTest {
         "job":{"id":"j","key":"k","kind":"shutdown","state":"pending","not_before":"${at(8)}"},$tail}""")
 
     @Test
+    fun attention() = shot("home-attention", """{"timezone":"Australia/Perth","version":"v0.9.1","armed":true,"routine":{"name":"Night","armed":true},
+        "job":{"id":"j","key":"sched:n:d:shutdown","kind":"shutdown","state":"blocked","dismissible":true,"summary":"Shutdown incomplete. Not shut down: proxmox and TrueNAS. Held up by Old VM.\n\nOld VM: Proxmox no longer has a guest with ID 103. If it was deleted, remove it from RackPilot."},$tail}""")
+
+    @Test
     fun asleep() = shot("home-asleep", """{"timezone":"Australia/Perth","version":"v0.5.0","armed":true,
         "routine":{"name":"Night","armed":true},"asleep":{"since":"${at(-60)}","wake_at":"${at(360)}"},
         "hosts":[{"id":"nas","name":"TrueNAS","state":"off"},{"id":"pve","name":"proxmox","state":"off"}],"guests":{"running":0,"total":45},

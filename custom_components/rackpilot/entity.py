@@ -59,15 +59,14 @@ class CoolerEntity(CoordinatorEntity[RackPilotCoordinator]):
         self._attr_translation_key = key
         self._attr_unique_id = f"{entry.entry_id}_{cooler_id}_{key}"
         cooler = coordinator.data.coolers[cooler_id]
-        device_info = DeviceInfo(
+        parent = {"via_device": (DOMAIN, entry.entry_id)} if coordinator.data.status is not None else {}
+        self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, f"{entry.entry_id}_{cooler_id}")},
             name=cooler["name"],
             model=cooler.get("model") or None,
             configuration_url=entry.data[CONF_URL],
+            **parent,
         )
-        if coordinator.data.status is not None:
-            device_info["via_device"] = (DOMAIN, entry.entry_id)
-        self._attr_device_info = device_info
 
     @property
     def cooler(self) -> dict[str, Any]:

@@ -30,9 +30,13 @@ Download from the [latest release](https://github.com/palermostest25/RackPilot/r
 
 The QR code and pairing link carry the SHA-256 of the controller's TLS certificate. The app trusts that exact certificate, so a self-signed controller works without installing a CA. If you replace the certificate, pair again.
 
+## When something goes wrong
+
+If a shutdown or start stops partway, the main card says which hosts were left alone, which system held them up and why. RackPilot also sends one **Routine blocked or failed** alert to the destination you chose. Once the paired morning start has finished, **Dismiss** closes the card. It sends no power command.
+
 ## Security
 
 - The phone gets a random token. RackPilot stores only its SHA-256 hash. The phone keeps it in the iOS Keychain or under an Android Keystore key.
-- A paired phone can read the routine, adjust tonight's shutdown or wake-up time (including waking an asleep rack early, subject to UPS outage and arming checks), update the permanent schedule times/days, adjust power outage shutdown/recovery timings, and view/control configured rack coolers (`on`/`off`/`auto`). It cannot arm/disarm automation, change targets/outlets, run arbitrary plans or see credentials.
+- A paired phone can read the routine, adjust tonight's shutdown or wake-up time (including waking an asleep rack early, subject to UPS outage and arming checks), update the permanent schedule times/days, adjust power outage shutdown/recovery timings, and view/control configured rack coolers (`on`/`off`/`auto`). It can close a finished run that needs attention. It cannot arm/disarm automation, change targets/outlets, run arbitrary plans or see credentials.
 - **Unpair** a phone in **Phone app**. It stops working immediately.
 - The app talks to the controller directly on your network or VPN. There is no cloud service and no push server. Alerts are scheduled on the phone and refreshed in the background (Android: every 15 minutes; iPhone: when iOS allows background refresh, and every time you open the app).

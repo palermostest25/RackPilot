@@ -269,6 +269,53 @@ type mobileJob struct {
 	Done      int       `json:"done"`
 	Failed    int       `json:"failed"`
 	Summary   string    `json:"summary"`
+	// Dismissible: nothing is left to run or restore, so the phone may close it.
+	Dismissible bool `json:"dismissible"`
+}
+
+// jobSettled reports whether a blocked job can be closed without losing work:
+// no step is still running and the paired morning start no longer needs it.
+func (a *App) jobSettled(ctx context.Context, j *engine.Job) bool {
+	if j.State != engine.JobBlocked || j.Priority >= engine.PrioOutage {
+		return false
+	}
+	for _, s := range j.Steps {
+		if !s.Terminal() {
+			return false
+		}
+	}
+	date, isDown := strings.CutSuffix(j.OccurrenceKey, ":shutdown")
+	if !isDown {
+		return true
+	}
+	wakeKey := date + ":startup"
+	if up, err := engine.JobByOccurrence(ctx, a.st, wakeKey); err != nil {
+		return false
+	} else if up != nil {
+		return up.State != engine.JobPending && up.State != engine.JobRunning && up.State != engine.JobBlocked
+	}
+	if _, skipped := engine.GetOverride(ctx, a.st, engine.OvSkip, wakeKey); skipped {
+		return true
+	}
+	return time.Since(j.NotBefore) > 36*time.Hour // no start will come any more
+}
+
+// dismissJob closes a settled blocked job. It sends no power command.
+func (a *App) dismissJob(ctx context.Context, key, actor string) error {
+	j, err := engine.JobByOccurrence(ctx, a.st, key)
+	if err != nil {
+		return err
+	}
+	if j == nil {
+		return errors.New("nothing to dismiss")
+	}
+	if j, err = engine.LoadJob(ctx, a.st, j.ID); err != nil {
+		return err
+	}
+	if !a.jobSettled(ctx, j) {
+		return errors.New("this can be dismissed after the next start has finished")
+	}
+	return a.ex.Abort(ctx, j.ID, actor)
 }
 
 func summarizeJob(j engine.Job) *mobileJob {
@@ -279,6 +326,11 @@ func summarizeJob(j engine.Job) *mobileJob {
 			if !s.Succeeded() {
 				m.Failed++
 			}
+		}
+	}
+	if j.State == engine.JobBlocked || j.State == engine.JobFailed {
+		if headline, reasons := j.Problem(); headline != "" {
+			m.Summary = secrets.RedactString(strings.Join(append([]string{headline}, reasons...), "\n\n"))
 		}
 	}
 	return m
@@ -416,7 +468,9 @@ func (a *App) mobileStatus(ctx context.Context) (object, error) {
 		switch j.State {
 		case engine.JobPending, engine.JobRunning, engine.JobBlocked:
 			if out["job"] == nil {
-				out["job"] = summarizeJob(*full)
+				m := summarizeJob(*full)
+				m.Dismissible = a.jobSettled(ctx, full)
+				out["job"] = m
 			}
 			continue
 		}
@@ -549,6 +603,8 @@ func (a *App) mobileRoutine(w http.ResponseWriter, r *http.Request, p phone) {
 		err = a.sc.Skip(ctx, q.Key, actor)
 	case "unskip":
 		err = a.sc.Unskip(ctx, q.Key, actor)
+	case "dismiss":
+		err = a.dismissJob(ctx, q.Key, actor)
 	case "wake_now":
 		_, err = a.sc.WakeNow(ctx, q.Key, actor)
 	case "set_wake":

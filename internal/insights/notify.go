@@ -299,6 +299,12 @@ func (s *Service) publish(ctx context.Context, n model.Notifier, e events.Event)
 				}
 			}
 		}
+	case "job.blocked", "job.failed":
+		if j, err := engine.LoadJob(ctx, s.st, e.JobID); err == nil {
+			if headline, _ := j.Problem(); headline != "" {
+				msg = headline + " Open RackPilot for the reason."
+			}
+		}
 	case "summary.daily":
 		msg = e.Message
 	case "climate.auto_on", "climate.auto_off", "climate.fault":

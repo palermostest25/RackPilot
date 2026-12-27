@@ -33,6 +33,9 @@ final class LogicTests: XCTestCase {
         XCTAssertFalse(warning || dry)
         XCTAssertEqual(try status(#"{\#(base),"job":{"id":"j","key":"k","kind":"shutdown","state":"pending"}}"#).hero.kind, "warning")
         XCTAssertEqual(try status(#"{\#(base),"job":{"id":"j","kind":"shutdown","state":"running","total":4,"done":1}}"#).hero.kind, "running")
+        let blocked = try status(#"{\#(base),"job":{"id":"j","key":"k","kind":"shutdown","state":"blocked","summary":"Not shut down: NAS.","dismissible":true}}"#)
+        XCTAssertEqual(blocked.hero, .needsAttention("Not shut down: NAS."))
+        XCTAssertEqual(blocked.job?.dismissible, true)
         let asleepStatus = try status(#"{\#(base),"asleep":{"since":"2026-12-19T23:05:00+08:00","wake_key":"wk","wake_at":"2026-12-20T05:00:00+08:00","wake_planned":"2026-12-20T06:00:00+08:00"}}"#)
         guard case let .asleep(_, aKey, aWake, aPlanned) = asleepStatus.hero else { return XCTFail() }
         XCTAssertEqual(aKey, "wk")

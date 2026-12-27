@@ -295,3 +295,51 @@ func TestPhoneWakeOverridesAndPermanentSchedule(t *testing.T) {
 		t.Fatalf("outage clamp/clear failed: %v", outage)
 	}
 }
+
+func TestPhoneExplainsAndDismissesBlockedShutdown(t *testing.T) {
+	b := ownerRig(t)
+	b.call(t, "settings", object{"values": object{"general.base_url": "https://rackpilot.example.invalid:8787"}}, 200)
+	code := b.call(t, "phones", object{"action": "pair"}, 200)["code"]
+	tok := phoneCall(t, b.a, "POST", "pair", "", object{"code": code, "name": "Pixel", "platform": "android"}, 200)["token"].(string)
+	ctx := t.Context()
+	sc := model.Schedule{ID: "night", Name: "Night", Enabled: true, Timezone: "UTC", Days: [7]bool{true, true, true, true, true, true, true}, ShutdownAt: "23:00", StartAt: "06:00", StartEnabled: true, Targets: model.Targets{Systems: []string{"nas"}}}
+	if err := b.a.st.Put(ctx, "schedule", sc.ID, sc); err != nil {
+		t.Fatal(err)
+	}
+	date := time.Now().UTC().Format("2006-01-02")
+	key := engine.OccKey("night", date, "shutdown")
+	down := &engine.Job{ID: "down", Kind: "shutdown", State: engine.JobBlocked, OccurrenceKey: key, NotBefore: time.Now(), CreatedAt: time.Now(), Meta: engine.JobMeta{ScheduleID: "night"}, Steps: []engine.Step{
+		{JobID: "down", Idx: 0, SystemID: "vm", Name: "Old VM", Action: engine.ActShutdown, State: engine.StepBlocked, LastError: "Proxmox no longer has a guest with ID 103"},
+		{JobID: "down", Idx: 1, SystemID: "nas", Name: "NAS", Action: engine.ActShutdown, State: engine.StepBlocked, BlockedBy: "waiting on Old VM (blocked)"},
+	}}
+	if err := engine.InsertJob(ctx, b.a.st, down); err != nil {
+		t.Fatal(err)
+	}
+	st := phoneCall(t, b.a, "GET", "status", tok, nil, 200)
+	job, ok := st["job"].(map[string]any)
+	if !ok {
+		t.Fatal("no blocked job in status", st)
+	}
+	if job["summary"] != "Shutdown incomplete. Not shut down: NAS. Held up by Old VM.\n\nOld VM: Proxmox no longer has a guest with ID 103." {
+		t.Fatalf("%q", job["summary"])
+	}
+	// The morning start still has to restore what this job stopped.
+	if job["dismissible"] != false {
+		t.Fatal("dismissible before the paired start")
+	}
+	phoneCall(t, b.a, "POST", "routine", tok, object{"action": "dismiss", "key": key}, 409)
+	up := &engine.Job{ID: "up", Kind: "startup", State: engine.JobCompleted, OccurrenceKey: engine.OccKey("night", date, "startup"), CreatedAt: time.Now()}
+	if err := engine.InsertJob(ctx, b.a.st, up); err != nil {
+		t.Fatal(err)
+	}
+	if job = phoneCall(t, b.a, "GET", "status", tok, nil, 200)["job"].(map[string]any); job["dismissible"] != true {
+		t.Fatal("not dismissible after the paired start")
+	}
+	if st := phoneCall(t, b.a, "POST", "routine", tok, object{"action": "dismiss", "key": key}, 200); st["job"] != nil {
+		t.Fatal("still shown", st["job"])
+	}
+	if j, _ := engine.LoadJob(ctx, b.a.st, "down"); j.State != engine.JobAborted {
+		t.Fatal(j.State)
+	}
+	phoneCall(t, b.a, "POST", "routine", tok, object{"action": "dismiss", "key": key}, 409)
+}

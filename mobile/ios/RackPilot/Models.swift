@@ -77,6 +77,7 @@ struct JobInfo: Codable, Equatable {
     var done: Int?
     var failed: Int?
     var summary: String?
+    var dismissible: Bool?
 }
 
 struct Asleep: Codable, Equatable {

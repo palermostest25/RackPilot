@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.AcUnit
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Shield
@@ -166,6 +167,11 @@ fun HomeScreen(model: Model, ui: UiState) {
                     val now = rememberNow()
                     val hero = status.hero(now)
                     HeroCard(status, hero, now)
+                    status.job?.takeIf { hero is Hero.NeedsAttention && it.dismissible && it.key.isNotBlank() }?.let { job ->
+                        Action(Icons.Rounded.Check, "Dismiss", ui.busy == "dismiss", ui.busy == null, Modifier.fillMaxWidth()) {
+                            model.act("dismiss", "dismiss", job.key, done = "Dismissed")
+                        }
+                    }
                     status.skippedTonight(now)?.let { skipped ->
                         SkippedBanner(status, skipped.at, busy = ui.busy != null) {
                             model.act("unskip", "unskip", skipped.key, done = "Tonight's shutdown is back on")

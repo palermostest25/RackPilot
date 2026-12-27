@@ -88,6 +88,7 @@ data class JobInfo(
     val done: Int = 0,
     val failed: Int = 0,
     val summary: String = "",
+    val dismissible: Boolean = false,
 )
 
 @Serializable

@@ -90,7 +90,7 @@ func (a GuestAdapter) resolve(ctx context.Context, t adapters.Target) (*Client, 
 		r := res[i]
 		if (r.Type == "qemu" || r.Type == "lxc") && r.VMID == t.System.VMID {
 			if t.System.GuestType != "" && t.System.GuestType != r.Type {
-				return c, nil, &BlockedError{"guest type has changed; review VMID mapping"}
+				return c, nil, &BlockedError{fmt.Sprintf("Proxmox now uses ID %d for a different guest, %s (%s). Update this entry in RackPilot", r.VMID, r.Name, map[string]string{"qemu": "a VM", "lxc": "a container"}[r.Type])}
 			}
 			if !nodeRE.MatchString(r.Node) {
 				return c, nil, &BlockedError{"guest location unknown"}
@@ -104,7 +104,7 @@ func (a GuestAdapter) resolve(ctx context.Context, t adapters.Target) (*Client, 
 	if match != nil {
 		return c, match, nil
 	}
-	return c, nil, fmt.Errorf("guest %d not found in cluster (deleted or wrong integration?)", t.System.VMID)
+	return c, nil, fmt.Errorf("Proxmox no longer has a guest with ID %d. If it was deleted, remove it from RackPilot", t.System.VMID)
 }
 
 // Observe reads the hypervisor's view of the guest. The hypervisor is

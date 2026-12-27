@@ -192,6 +192,20 @@ func TestStuckGuestBlocksHostAndNeverForces(t *testing.T) {
 	if s := stepFor(j, "pve1"); s.State != StepBlocked {
 		t.Fatalf("host must be blocked, got %s", s.State)
 	}
+	// Marked blocked while vm2 was still running: the summary and the one
+	// notification must still follow once everything has settled.
+	r.waitSummary(j.ID)
+	if n := countEvents(t, r, j.ID, "job.blocked"); n != 1 {
+		t.Fatalf("job.blocked sent %d times", n)
+	}
+	r.ex.finishIfDone(context.Background(), j.ID)
+	if n := countEvents(t, r, j.ID, "job.blocked"); n != 1 {
+		t.Fatalf("job.blocked repeated: %d", n)
+	}
+	headline, reasons := r.waitJob(j.ID, JobBlocked).Problem()
+	if !strings.HasPrefix(headline, "Shutdown incomplete. Not shut down: ") || !strings.Contains(headline, "Held up by ") || len(reasons) != 1 || !strings.Contains(reasons[0], "does not force-stop") {
+		t.Fatalf("unhelpful explanation: %q %q", headline, reasons)
+	}
 	if n := calls(r.world, "proxmox_node shutdown"); n != 0 {
 		t.Fatalf("host shutdown was requested %d times while a guest was stuck", n)
 	}
@@ -361,4 +375,35 @@ func TestOpposingJobRefused(t *testing.T) {
 		t.Fatal("startup while shutdown active must be refused")
 	}
 	_ = r.ex.Abort(context.Background(), j.ID, "t")
+}
+
+func (r *rig) waitSummary(id string) {
+	for i := 0; i < 500; i++ {
+		if j, err := LoadJob(context.Background(), r.st, id); err == nil && j.Summary != "" {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	panic("blocked job never got a summary")
+}
+
+func countEvents(t *testing.T, r *rig, job, category string) (n int) {
+	t.Helper()
+	if err := r.st.DB.QueryRow("SELECT COUNT(*) FROM audit WHERE job_id=? AND category=?", job, category).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func TestProblemText(t *testing.T) {
+	if h, r := (&Job{Kind: "shutdown", Steps: []Step{{Name: "a", State: StepDone}}}).Problem(); h != "" || r != nil {
+		t.Fatal(h, r)
+	}
+	j := &Job{Kind: "startup", Steps: []Step{{Name: "nas", State: StepFailed}}}
+	if h, r := j.Problem(); h != "Startup incomplete. Could not confirm nas started." || r[0] != "nas: could not be started." {
+		t.Fatal(h, r)
+	}
+	if got := nameList([]string{"a", "b", "c", "d", "e"}); got != "a, b, c and 2 more" {
+		t.Fatal(got)
+	}
 }

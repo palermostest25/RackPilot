@@ -133,6 +133,11 @@ struct HomeView: View {
     private func content(_ status: Status, now: Date) -> some View {
         let hero = status.hero
         HeroCard(status: status, hero: hero, now: now)
+        if case .needsAttention = hero, let job = status.job, job.dismissible == true, let key = job.key {
+            ActionButton(icon: "checkmark", title: model.busy == "dismiss" ? "Working…" : "Dismiss", enabled: model.busy == nil) {
+                model.act("dismiss", "dismiss", key: key, done: "Dismissed")
+            }
+        }
         if let skipped = status.skippedTonight(now: now) {
             SkippedBanner(at: parseTime(skipped.at), zone: status.zone, busy: model.busy != nil) {
                 model.act("unskip", "unskip", key: skipped.key, done: "Tonight's shutdown is back on")
@@ -289,7 +294,7 @@ struct HeroCard: View {
                 case let .needsAttention(summary):
                     Image(systemName: "exclamationmark.triangle.fill").font(.title2)
                     Text("Needs attention").font(.system(size: 36, weight: .semibold, design: .rounded))
-                    Text(summary).foregroundStyle(.white.opacity(0.8))
+                    Text(summary).foregroundStyle(.white.opacity(0.85)).fixedSize(horizontal: false, vertical: true)
                 case .noRoutine:
                     Text("No routine").font(.system(size: 36, weight: .semibold, design: .rounded))
                     Text("Set up the nightly routine in RackPilot on your computer.").foregroundStyle(.white.opacity(0.8))
