@@ -199,7 +199,7 @@ func (e *Executor) issue(ctx context.Context, j *Job, inv *Inventory, s *Step, c
 		case proxmox.IsBlocked(err):
 			// Only the first, definitively refused preflight proves no node request was sent.
 			if m.Type == model.MProxmoxNode && s.Action == ActShutdown && s.Attempts == 1 {
-				s.Op = adapters.OpRef{Noop: true, Detail: "node preflight refused shutdown"}
+				s.Op = adapters.OpRef{Noop: true, Detail: refusedDetail}
 			}
 			s.State, s.LastError = StepBlocked, err.Error()
 			_ = SaveStep(ctx, e.St, *s)

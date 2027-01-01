@@ -195,6 +195,7 @@ func PreflightNodeShutdown(ctx context.Context, c *Client, node string, fullClus
 		return err
 	}
 	seen := false
+	var running []string
 	for _, r := range res {
 		if r.Node != node {
 			continue
@@ -204,13 +205,16 @@ func PreflightNodeShutdown(ctx context.Context, c *Client, node string, fullClus
 			seen = r.Status == "online"
 		case "qemu", "lxc":
 			if r.Status != "stopped" || r.Lock != "" || r.HAState != "" && r.HAState != "ignored" {
-				return &BlockedError{fmt.Sprintf("guest %d on %s is %s, locked or HA-managed", r.VMID, node, r.Status)}
+				running = append(running, describeGuest(r))
 			}
 		case "storage":
 			if r.PlugInType == "rbd" || r.PlugInType == "cephfs" {
 				return &BlockedError{"Ceph requires a separate maintenance plan"}
 			}
 		}
+	}
+	if len(running) > 0 {
+		return guestsHold(node, running)
 	}
 	if !seen {
 		return &BlockedError{"node missing or offline in resource inventory"}
@@ -222,11 +226,89 @@ func PreflightNodeShutdown(ctx context.Context, c *Client, node string, fullClus
 		}
 		for _, g := range guests {
 			if g.Status != "stopped" || g.Lock != "" {
-				return &BlockedError{fmt.Sprintf("local %s %d on %s is %s or locked", typ, g.VMID, node, g.Status)}
+				running = append(running, describeGuest(g))
 			}
 		}
 	}
+	if len(running) > 0 {
+		return guestsHold(node, running)
+	}
 	return nil
+}
+
+func describeGuest(r Resource) string {
+	state := r.Status
+	switch {
+	case r.Lock != "":
+		state += ", locked: " + r.Lock
+	case r.HAState != "" && r.HAState != "ignored":
+		state += ", managed by HA"
+	}
+	return fmt.Sprintf("%s (ID %d, %s)", r.Name, r.VMID, state)
+}
+
+func guestsHold(node string, guests []string) error {
+	const most = 5
+	more := ""
+	if n := len(guests) - most; n > 0 {
+		guests, more = guests[:most], fmt.Sprintf(" and %d more", n)
+	}
+	return &BlockedError{fmt.Sprintf("guests on %s are not stopped: %s%s", node, strings.Join(guests, ", "), more)}
+}
+
+// CheckShutdown runs the same read-only check that precedes a node shutdown.
+func (a NodeAdapter) CheckShutdown(ctx context.Context, t adapters.Target) error {
+	c, err := a.Pool.Client(ctx, t.Integration, t.Secret)
+	if err != nil {
+		return err
+	}
+	return PreflightNodeShutdown(ctx, c, nodeName(t), t.Param("planned_full_cluster") == "true", "")
+}
+
+// localStorage types live on the node itself. Anything else may be a NAS.
+var localStorage = map[string]bool{"dir": true, "lvm": true, "lvmthin": true, "zfspool": true, "btrfs": true}
+
+// StorageUse lists enabled storage that is, or could be, served by another
+// machine. An address that differs from the NAS's own may still be the NAS, so
+// every kind of network storage counts.
+func (a NodeAdapter) StorageUse(ctx context.Context, t adapters.Target, nas []string) ([]string, error) {
+	c, err := a.Pool.Client(ctx, t.Integration, t.Secret)
+	if err != nil {
+		return nil, err
+	}
+	perms, err := c.Permissions(ctx, "/")
+	if err != nil {
+		return nil, err
+	}
+	if perms["Datastore.Audit"] != 1 {
+		return nil, &BlockedError{"Datastore.Audit is required to see every storage"}
+	}
+	var rows []map[string]any
+	if err := c.do(ctx, http.MethodGet, "/storage", nil, &rows); err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, &BlockedError{"Proxmox reported no storage"}
+	}
+	var out []string
+	for _, row := range rows {
+		if fmt.Sprint(row["disable"]) == "1" {
+			continue
+		}
+		typ, _ := row["type"].(string)
+		uses := !localStorage[typ]
+		for _, v := range row {
+			for _, addr := range nas {
+				if s, ok := v.(string); ok && len(addr) > 2 && strings.Contains(strings.ToLower(s), strings.ToLower(addr)) {
+					uses = true
+				}
+			}
+		}
+		if uses {
+			out = append(out, fmt.Sprint(row["storage"]))
+		}
+	}
+	return out, nil
 }
 
 // CheckNodeTasks can run before draining guests. The final node preflight

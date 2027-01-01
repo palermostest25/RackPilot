@@ -160,6 +160,12 @@ func key(e events.Event) string {
 	if e.Category == "schedule.warning" {
 		return e.JobID
 	}
+	switch e.Category {
+	case "schedule.blocker", "schedule.unresolved", "schedule.error", "schedule.missed":
+		// The engine sends each of these once. Different problems must not
+		// share one cooldown.
+		return hash(e.Category + "/" + e.Target + "/" + e.Message)
+	}
 	return hash(e.Category + "/" + string(e.Severity) + "/" + e.JobID + "/" + e.Target)
 }
 func (s *Service) route(ctx context.Context, e events.Event, out chan<- task) {
@@ -292,6 +298,9 @@ func (s *Service) publish(ctx context.Context, n model.Notifier, e events.Event)
 	case "job.completed":
 		if j, err := engine.LoadJob(ctx, s.st, e.JobID); err == nil && !j.DryRun && (j.Kind == "shutdown" || j.Kind == "startup") {
 			msg = map[string]string{"startup": "Startup", "shutdown": "Shutdown"}[j.Kind] + " plan completed at " + e.TS.In(s.cfg.Location()).Format("15:04 MST")
+			if j.Kind == "startup" && s.afterFailure(ctx, j.ID) {
+				msg += " · recovered after last night's incomplete shutdown"
+			}
 			for _, step := range j.Steps {
 				if step.State == "done_unverified" {
 					msg += " · some power states unverified"
@@ -301,9 +310,16 @@ func (s *Service) publish(ctx context.Context, n model.Notifier, e events.Event)
 		}
 	case "job.blocked", "job.failed":
 		if j, err := engine.LoadJob(ctx, s.st, e.JobID); err == nil {
-			if headline, _ := j.Problem(); headline != "" {
-				msg = headline + " Open RackPilot for the reason."
+			if headline, reasons := j.Problem(); headline != "" {
+				msg = public(strings.Join(append([]string{headline}, reasons[:min(len(reasons), 3)]...), " "))
+				if e.Category == "job.blocked" && j.Kind == "shutdown" && j.Meta.ScheduleID != "" {
+					msg += " Nothing was forced off. If you shut the named guest down tonight, RackPilot finishes the rest."
+				}
 			}
+		}
+	case "job.aborted", "job.missed", "job.waiting", "schedule.blocker", "schedule.unresolved", "schedule.error", "schedule.missed", "schedule.recovery":
+		if e.Message != "" {
+			msg = public(e.Message)
 		}
 	case "summary.daily":
 		msg = e.Message

@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
-async function routine(page: Page, jobs: any[] = []) {
+async function routine(page: Page, jobs: any[] = [], checks: any = {}) {
   await page.route("**/api/v1/state", async (route) => {
     const response = await route.fetch();
     const data = await response.json();
@@ -35,6 +35,7 @@ async function routine(page: Page, jobs: any[] = []) {
       guest: { state: "off", trusted: false, at: new Date() },
     };
     data.jobs = jobs;
+    data.checks = checks;
     await route.fulfill({ response, json: data });
   });
 }
@@ -56,6 +57,46 @@ test("live test keeps the selected night schedule and refuses a missing one", as
   await expect(
     page.getByRole("button", { name: "Check before test" }),
   ).toHaveCount(0);
+});
+
+test("the home page shows what would hold up the next shutdown", async ({
+  page,
+}) => {
+  const ready = {
+    checked_at: new Date(),
+    systems: ["Guest", "Node"],
+    excluded: [],
+    changes: ["added Fresh (CT 12)"],
+    blockers: [],
+  };
+  await routine(page, [], {
+    First: {
+      ...ready,
+      blockers: [
+        {
+          name: "Guest",
+          vmid: 11,
+          reason: "is locked by Proxmox (backup)",
+          action: "let the backup finish",
+          hosts: ["Node"],
+        },
+      ],
+    },
+    Second: ready,
+  });
+  await page.goto("/#simple");
+  const card = page.getByLabel("Next shutdown check");
+  await expect(card).toContainText("1 problem before the next shutdown");
+  await expect(card).toContainText("Guest (ID 11) is locked by Proxmox");
+  await expect(card).toContainText("Would stay on: Node.");
+  await expect(card).toContainText("To fix: let the backup finish.");
+  await page.getByLabel("Night schedule").selectOption("Second");
+  await expect(card).toContainText("Ready for the next shutdown");
+  await expect(card).toContainText("2 systems turn off");
+  await expect(card).toContainText("added Fresh (CT 12)");
+  const sent = page.waitForRequest("**/api/v1/check");
+  await card.getByRole("button", { name: "Check now" }).click();
+  expect((await sent).postDataJSON()).toMatchObject({ schedule: "Second" });
 });
 
 test("night, overview and inventory agree on stale or untrusted observations", async ({

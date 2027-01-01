@@ -89,7 +89,7 @@ func New(parent context.Context, st *store.Store, v *secrets.Vault, opt Options)
 	a.ex = ex
 	ex.Armed = func() bool { return !a.stopped.Load() && cfg.Bool("automation.armed") }
 	ex.Cfg = func() engine.Config {
-		c := engine.Config{PollInterval: cfg.Duration("automation.verify_poll_sec", time.Second), EvidenceMaxAge: cfg.Duration("automation.evidence_max_age_sec", time.Second), ReadinessTimeout: cfg.Duration("automation.startup_readiness_sec", time.Second), SilentAfterAck: 30 * time.Second, StartFallbackAfter: 180 * time.Second, RecoverBlockedGuests: cfg.Bool("automation.recover_blocked_guests"), IndependentHosts: cfg.Bool("automation.independent_host_start"), GuestBootGrace: cfg.Duration("automation.guest_boot_grace_sec", time.Second), MaxParallel: cfg.Int("automation.max_parallel"), ContinueIndependent: cfg.Bool("automation.continue_independent")}
+		c := engine.Config{PollInterval: cfg.Duration("automation.verify_poll_sec", time.Second), EvidenceMaxAge: cfg.Duration("automation.evidence_max_age_sec", time.Second), ReadinessTimeout: cfg.Duration("automation.startup_readiness_sec", time.Second), SilentAfterAck: 30 * time.Second, StartFallbackAfter: 180 * time.Second, RecoverBlockedGuests: cfg.Bool("automation.recover_blocked_guests"), IndependentHosts: cfg.Bool("automation.independent_host_start"), GuestBootGrace: cfg.Duration("automation.guest_boot_grace_sec", time.Second), MaxParallel: cfg.Int("automation.max_parallel"), ContinueIndependent: cfg.Bool("automation.continue_independent"), HostTaskWait: cfg.Duration("automation.host_task_wait_min", time.Minute), IdleNAS: cfg.Bool("automation.idle_nas_shutdown")}
 		if a.demo {
 			c.PollInterval = 250 * time.Millisecond
 		}
@@ -113,6 +113,8 @@ func New(parent context.Context, st *store.Store, v *secrets.Vault, opt Options)
 		return false
 	}
 	ex.Suppressed = a.sc.Suppressed
+	ex.Guests = fl.SyncGuests
+	a.sc.CheckLead = func() time.Duration { return cfg.Duration("scheduler.check_min", time.Minute) }
 	ex.WarningDelivered = func(ctx context.Context, id string) bool {
 		var ok bool
 		return st.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM deliveries WHERE event='schedule.warning' AND dedupe_key=? AND state='sent')", id).Scan(&ok) == nil && ok
@@ -184,6 +186,7 @@ func (a *App) maintenance(ctx context.Context) {
 		}
 		events.Prune(ctx, a.st, now.AddDate(0, 0, -a.cfg.Int("retention.audit_days")))
 		engine.PruneJobs(ctx, a.st, now.AddDate(0, 0, -a.cfg.Int("retention.jobs_days")))
+		engine.PruneNotes(ctx, a.st, now.AddDate(0, 0, -30))
 		if a.cfg.Bool("backup.auto_enabled") {
 			if err := a.snapshot(ctx, now); err != nil && ctx.Err() == nil {
 				a.audit("backup.failed", "controller", "Local snapshot failed. Check free space and permissions.")

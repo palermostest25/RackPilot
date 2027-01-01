@@ -3,10 +3,13 @@ package insights
 
 import (
 	"context"
+	"regexp"
 	"strings"
 
+	"github.com/palermostest25/RackPilot/internal/engine"
 	"github.com/palermostest25/RackPilot/internal/events"
 	"github.com/palermostest25/RackPilot/internal/model"
+	"github.com/palermostest25/RackPilot/internal/secrets"
 	"github.com/palermostest25/RackPilot/internal/store"
 )
 
@@ -37,6 +40,11 @@ func (s *Service) routeNtfy(ctx context.Context, e events.Event) bool {
 			required = sc.BlockIfWarningUndelivered
 		case "job.completed":
 			kind = action
+			// A start after a night that went wrong is its outcome: it goes
+			// where the failure went.
+			if action == "startup" && s.afterFailure(ctx, e.JobID) {
+				kind = "failure"
+			}
 		}
 		var paired bool
 		if err := s.st.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM devices)").Scan(&paired); err != nil {
@@ -45,6 +53,8 @@ func (s *Service) routeNtfy(ctx context.Context, e events.Event) bool {
 		return s.cfg.AlertDestination(kind, paired, required) == "ntfy"
 	case "schedule.skipped", "schedule.unskipped", "schedule.delayed", "schedule.early", "schedule.early_reset", "schedule.wake_changed", "schedule.wake_reset", "schedule.updated", "domain.updated", "job.delayed", "job.advanced", "job.restored", "mobile.applied", "climate.manual_on", "climate.manual_off", "climate.manual_auto", "climate.rule_updated":
 		kind = "changes"
+	case "job.closed", "job.replanned", "schedule.checked", "inventory.synced", "inventory.guest":
+		kind = "progress"
 	case "climate.auto_on", "climate.auto_off", "climate.fault":
 		kind = "climate"
 	case "job.created", "job.started", "job.cancelled":
@@ -66,4 +76,30 @@ func (s *Service) routeNtfy(ctx context.Context, e events.Event) bool {
 		}
 	}
 	return s.cfg.AlertDestination(kind, false, false) == "ntfy"
+}
+
+// afterFailure reports whether a startup follows a shutdown that did not finish.
+func (s *Service) afterFailure(ctx context.Context, jobID string) bool {
+	j, err := engine.LoadJob(ctx, s.st, jobID)
+	if err != nil || j.Meta.ParentJobID == "" {
+		return false
+	}
+	down, err := engine.LoadJob(ctx, s.st, j.Meta.ParentJobID)
+	return err == nil && (down.State == engine.JobBlocked || down.State == engine.JobFailed)
+}
+
+var (
+	urls      = regexp.MustCompile(`(?i)\b(?:https?|tcp|udp)://[^\s"]+`)
+	addresses = regexp.MustCompile(`\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b|\[[0-9a-fA-F:]+\](?::\d+)?|\b(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}\b`)
+)
+
+// public prepares an engine message for an external service: names and reasons
+// stay, secrets and network addresses do not.
+func public(msg string) string {
+	msg = secrets.RedactString(msg)
+	msg = addresses.ReplaceAllString(urls.ReplaceAllString(msg, "(address)"), "(address)")
+	if r := []rune(msg); len(r) > 900 {
+		msg = string(r[:900]) + "…"
+	}
+	return msg
 }

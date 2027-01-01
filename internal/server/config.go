@@ -163,6 +163,10 @@ func (a *App) prepare(ctx context.Context, inv *engine.Inventory, x record, conf
 		s.Defaults()
 		s.UpdatedAt = time.Now().UTC()
 		s.CreatedAt = inv.Systems[id].CreatedAt
+		s.Identity = nil
+		if old := inv.Systems[id]; old.VMID == s.VMID && old.GuestType == s.GuestType {
+			s.Identity = old.Identity
+		}
 		if s.CreatedAt.IsZero() {
 			s.CreatedAt = s.UpdatedAt
 		}

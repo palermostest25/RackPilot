@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
@@ -21,6 +22,7 @@ type nas struct {
 	version string
 	jobs    string
 	posts   []string
+	gets    map[string]string // other GET paths
 }
 
 func fixture(t *testing.T) (*nas, adapters.Target) {
@@ -48,6 +50,14 @@ func fixture(t *testing.T) (*nas, adapters.Target) {
 			n.posts = append(n.posts, string(b))
 			fmt.Fprint(w, "42")
 		default:
+			if v, ok := n.gets[strings.TrimPrefix(r.URL.Path, "/api/v2.0")]; ok && r.Method == http.MethodGet {
+				fmt.Fprint(w, v)
+				return
+			}
+			if n.gets != nil {
+				http.NotFound(w, r)
+				return
+			}
 			t.Errorf("unexpected %s %s", r.Method, r.URL)
 			http.NotFound(w, r)
 		}
@@ -107,5 +117,47 @@ func TestObserveUnreachableIsNotOff(t *testing.T) {
 	}
 	if _, err := (Adapter{}).Start(context.Background(), target); !errors.Is(err, adapters.ErrUnsupported) {
 		t.Fatal(err)
+	}
+}
+
+func TestInUse(t *testing.T) {
+	n, target := fixture(t)
+	idle := func() {
+		n.jobs = "[]"
+		n.gets = map[string]string{
+			"/service":                   `[{"service":"cifs","state":"STOPPED"},{"service":"nfs","state":"RUNNING"},{"service":"ssh","state":"RUNNING"}]`,
+			"/nfs/client_count":          "0",
+			"/iscsi/global/client_count": "0",
+			"/app":                       `[{"name":"a","state":"STOPPED"}]`,
+			"/vm":                        `[{"name":"v","status":{"state":"STOPPED","domain_state":"SHUTOFF"}}]`,
+			"/virt/instance":             "[]",
+		}
+	}
+	idle()
+	if got, err := (Adapter{}).InUse(t.Context(), target); err != nil || len(got) != 0 {
+		t.Fatal(got, err)
+	}
+	for path, body := range map[string]string{
+		"/service":                   `[{"service":"cifs","state":"RUNNING"}]`,
+		"/nfs/client_count":          "1",
+		"/iscsi/global/client_count": "2",
+		"/app":                       `[{"name":"a","state":"RUNNING"}]`,
+		"/vm":                        `[{"name":"v","status":{"state":"RUNNING"}}]`,
+		"/virt/instance":             `[{"name":"c","status":"RUNNING"}]`,
+	} {
+		idle()
+		n.gets[path] = body
+		if got, err := (Adapter{}).InUse(t.Context(), target); err != nil || len(got) != 1 {
+			t.Fatal(path, got, err)
+		}
+		delete(n.gets, path)
+		if _, err := (Adapter{}).InUse(t.Context(), target); err == nil {
+			t.Fatal(path, "unreadable but idle")
+		}
+	}
+	idle()
+	n.jobs = `[{"id":1,"method":"replication.run","state":"RUNNING"}]`
+	if got, err := (Adapter{}).InUse(t.Context(), target); err != nil || len(got) != 1 || len(n.posts) != 0 {
+		t.Fatal(got, err)
 	}
 }

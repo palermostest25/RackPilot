@@ -32,7 +32,13 @@ The QR code and pairing link carry the SHA-256 of the controller's TLS certifica
 
 ## When something goes wrong
 
-If a shutdown or start stops partway, the main card says which hosts were left alone, which system held them up and why. RackPilot also sends one **Routine blocked or failed** alert to the destination you chose. Once the paired morning start has finished, **Dismiss** closes the card. It sends no power command.
+If a shutdown or start stops partway, the main card says which hosts were left alone, which system held them up and why. RackPilot also sends one **Routine blocked or failed** alert to the destination you chose. The card closes by itself once the paired morning start has finished.
+
+## Warnings before a shutdown
+
+RackPilot checks the next scheduled shutdown two hours ahead (**Check before shutdown**) and every 10 minutes after that. ntfy gets one alert per problem and night, with the guest's name and ID, the reason, the hosts that would stay on and what to do. Backups and other tasks that usually end by themselves only count in the last 30 minutes. A problem that is still there at the last look sends one critical alert. After an incomplete night, the result of the morning start also goes to ntfy, even if routine results go to the app.
+
+The home page in the web UI shows the same check, with a **Check now** button. Checking never turns anything off.
 
 ## Security
 

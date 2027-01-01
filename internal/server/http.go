@@ -240,6 +240,13 @@ func (a *App) state(ctx context.Context, u user) (object, error) {
 		return nil, e
 	}
 	o["upcoming"] = up
+	checks := map[string]engine.Check{}
+	for _, s := range sc {
+		if c, ok := a.sc.LastCheck(s.ID); ok {
+			checks[s.ID] = c
+		}
+	}
+	o["checks"] = checks
 	obs := object{}
 	for id := range inv.Systems {
 		if v, ok := a.ex.Obs.Cached(id); ok {
@@ -334,6 +341,12 @@ func (a *App) mutate(r *http.Request, p string, u user) (any, error) {
 			return nil, errors.New("type TEST to confirm the live shutdown")
 		}
 		return a.sc.TestRun(ctx, q.Schedule, u.Username, q.Mode == "start")
+	case "check":
+		var q struct{ Schedule string }
+		if err := decode(r, &q); err != nil {
+			return nil, err
+		}
+		return a.sc.CheckNow(ctx, q.Schedule)
 	case "routine":
 		return a.routine(r)
 	case "phones":

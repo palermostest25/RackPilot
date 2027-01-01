@@ -79,7 +79,11 @@ func (e *Executor) preflight(ctx context.Context, j *Job, inv *Inventory, s *Ste
 		if sys.AlwaysOn || sys.ControlPlane || inv.Domains[sys.DomainID].AlwaysOn {
 			return errors.New("protected system or domain")
 		}
-		if !j.DryRun {
+		if s.Override {
+			if err := e.nasIdle(ctx, inv, sys, cfg); err != nil {
+				return fmt.Errorf(keptOn+"%w", err)
+			}
+		} else if !j.DryRun {
 			for _, id := range BuildGraph(inv).After[sys.ID] {
 				dep := inv.Systems[id]
 				obs := e.Obs.Observe(ctx, inv, dep)
@@ -127,6 +131,9 @@ func (e *Executor) claim(ctx context.Context, j *Job, s *Step) bool {
 	for _, idx := range saved.Depends {
 		if current.Kind == "startup" {
 			break // ordering only, enforced by the executor loop
+		}
+		if saved.Override {
+			break // an idle NAS, see preflight
 		}
 		if inv != nil && idx >= 0 && idx < len(current.Steps) {
 			until := graceUntil(inv, current, &saved, &current.Steps[idx])

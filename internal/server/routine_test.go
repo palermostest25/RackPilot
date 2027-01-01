@@ -89,6 +89,14 @@ func TestTestRunRequiresExplicitConfirmation(t *testing.T) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+	check := b.call(t, "check", object{"schedule": "night"}, 200)
+	if len(check["systems"].([]any)) == 0 || check["key"] == "" || len(b.a.world.CallLog()) != 0 {
+		t.Fatal("check", check)
+	}
+	if jobs, _ := engine.ListJobs(t.Context(), b.a.st, true, 10); len(jobs) != 0 {
+		t.Fatal("a check created a job")
+	}
+	b.call(t, "check", object{"schedule": "missing"}, 400)
 	b.call(t, "test-run", object{"mode": "preview", "schedule": "night"}, 200)
 	b.call(t, "test-run", object{"mode": "start", "schedule": "night"}, 400)
 	job := b.call(t, "test-run", q, 200)

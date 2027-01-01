@@ -5,6 +5,7 @@ package proxmox
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"regexp"
 	"sort"
 	"strings"
@@ -31,6 +32,9 @@ type GuestInfo struct {
 	Passthrough  []string `json:"passthrough"`
 	ACPI         *bool    `json:"acpi,omitempty"`
 	ConfigError  string   `json:"config_error,omitempty"`
+	// Identity holds what Proxmox keeps with a guest for its whole life, such
+	// as its creation time, so a reused ID is not mistaken for the old guest.
+	Identity []string `json:"-"`
 }
 
 // NodeInfo is an inventory node.
@@ -133,6 +137,51 @@ func FetchInventory(ctx context.Context, c *Client) (*Inventory, error) {
 	return inv, nil
 }
 
+// CompleteInventory is FetchInventory for decisions: it fails unless every
+// node is online and the token can see every guest, and both the cluster view
+// and each node's own list agree. A partial list must never add or retire one.
+func CompleteInventory(ctx context.Context, c *Client) (*Inventory, error) {
+	perms, err := c.Permissions(ctx, "/")
+	if err != nil {
+		return nil, err
+	}
+	if perms["VM.Audit"] != 1 || perms["Sys.Audit"] != 1 {
+		return nil, &BlockedError{"the token needs propagated VM.Audit and Sys.Audit on / to see every guest"}
+	}
+	inv, err := FetchInventory(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	if !inv.Quorate || len(inv.Nodes) == 0 {
+		return nil, &BlockedError{"the cluster is not quorate"}
+	}
+	listed := map[int]string{}
+	for _, n := range inv.Nodes {
+		if !n.Online || !nodeRE.MatchString(n.Name) {
+			return nil, &BlockedError{"node " + n.Name + " is offline, so its guests cannot be listed"}
+		}
+		for _, typ := range []string{"qemu", "lxc"} {
+			var rows []Resource
+			if err := c.do(ctx, http.MethodGet, "/nodes/"+n.Name+"/"+typ, nil, &rows); err != nil {
+				return nil, err
+			}
+			for _, r := range rows {
+				listed[r.VMID] = n.Name + "/" + typ
+			}
+		}
+	}
+	for _, g := range inv.Guests {
+		if listed[g.VMID] != g.Node+"/"+g.Type {
+			return nil, &BlockedError{"the guest list is changing right now"}
+		}
+		delete(listed, g.VMID)
+	}
+	if len(listed) > 0 {
+		return nil, &BlockedError{"the guest list is changing right now"}
+	}
+	return inv, ctx.Err()
+}
+
 var diskKey = regexp.MustCompile(`^(rootfs|(ide|sata|scsi|virtio|mp|efidisk|tpmstate)[0-9]+)$`)
 var storeID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
 var agentEnabledRe = regexp.MustCompile(`(^|,)\s*(enabled=)?1\s*(,|$)`)
@@ -173,6 +222,14 @@ func applyConfig(g *GuestInfo, cfg map[string]any) {
 		g.OnBoot = fmt.Sprint(ob) == "1"
 	}
 	g.Startup, _ = cfg["startup"].(string)
+	meta, _ := cfg["meta"].(string)
+	smbios, _ := cfg["smbios1"].(string)
+	for _, kv := range strings.Split(meta+","+smbios, ",") {
+		k, v, _ := strings.Cut(strings.TrimSpace(kv), "=")
+		if (k == "ctime" || k == "uid" || k == "uuid") && v != "" {
+			g.Identity = append(g.Identity, k+"="+v)
+		}
+	}
 	if l, ok := cfg["lock"].(string); ok && g.Lock == "" {
 		g.Lock = l
 	}

@@ -329,16 +329,17 @@ func (s *Store) Backup(ctx context.Context, dst string) error {
 
 // Doc kinds.
 const (
-	KindSite        = "site"
-	KindSystem      = "system"
-	KindDomain      = "domain"
-	KindIntegration = "integration"
-	KindUPSSource   = "nut_source"
-	KindSchedule    = "schedule"
-	KindNotifier    = "notifier"
-	KindRoute       = "route"
-	KindTariff      = "tariff"
-	KindGroup       = "group"
+	KindSite          = "site"
+	KindSystem        = "system"
+	KindRetired       = "retired_guest" // settings of guests deleted in Proxmox
+	KindDomain        = "domain"
+	KindIntegration   = "integration"
+	KindUPSSource     = "nut_source"
+	KindSchedule      = "schedule"
+	KindNotifier      = "notifier"
+	KindRoute         = "route"
+	KindTariff        = "tariff"
+	KindGroup         = "group"
 	KindOutlet        = "outlet"
 	KindClimateDevice = "climate_device"
 	KindClimateState  = "climate_state"

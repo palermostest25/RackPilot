@@ -284,20 +284,8 @@ func (a *App) jobSettled(ctx context.Context, j *engine.Job) bool {
 			return false
 		}
 	}
-	date, isDown := strings.CutSuffix(j.OccurrenceKey, ":shutdown")
-	if !isDown {
-		return true
-	}
-	wakeKey := date + ":startup"
-	if up, err := engine.JobByOccurrence(ctx, a.st, wakeKey); err != nil {
-		return false
-	} else if up != nil {
-		return up.State != engine.JobPending && up.State != engine.JobRunning && up.State != engine.JobBlocked
-	}
-	if _, skipped := engine.GetOverride(ctx, a.st, engine.OvSkip, wakeKey); skipped {
-		return true
-	}
-	return time.Since(j.NotBefore) > 36*time.Hour // no start will come any more
+	done, err := a.ex.Returned(ctx, j)
+	return err == nil && done
 }
 
 // dismissJob closes a settled blocked job. It sends no power command.
@@ -437,6 +425,13 @@ func (a *App) mobileStatus(ctx context.Context) (object, error) {
 				n.WakePlanned = &planned
 			}
 			routine["next"] = n
+		}
+		if c, ok := a.sc.LastCheck(sc.ID); ok {
+			problems := []string{}
+			for _, b := range c.Blockers {
+				problems = append(problems, secrets.RedactString(b.Text()))
+			}
+			out["check"] = object{"key": c.Key, "at": c.CheckedAt, "systems": len(c.Systems), "problems": problems}
 		}
 		hostIDs = inv.Expand(sc.Targets)
 	}

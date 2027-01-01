@@ -9,8 +9,8 @@ import (
 
 // Problem explains in plain words why a job stopped. The headline names what
 // was left alone and only contains system names, so it may go to external
-// notification services. Reasons can quote adapter errors: show them only to
-// signed-in users and paired phones, redacted.
+// notification services. Reasons can quote adapter errors: redact them, and
+// strip network addresses before they leave the controller.
 func (j *Job) Problem() (headline string, reasons []string) {
 	verb := "shut down"
 	kind := "Shutdown"
@@ -24,6 +24,9 @@ func (j *Job) Problem() (headline string, reasons []string) {
 		}
 		if s.BlockedBy != "" {
 			waiting = append(waiting, s.Name)
+			if strings.HasPrefix(s.LastError, keptOn) {
+				reasons = append(reasons, s.Name+" was "+s.LastError+".")
+			}
 			continue
 		}
 		causes = append(causes, s.Name)

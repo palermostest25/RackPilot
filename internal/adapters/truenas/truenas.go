@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -159,6 +160,77 @@ func (Adapter) Shutdown(ctx context.Context, t adapters.Target) (adapters.OpRef,
 		return adapters.OpRef{NoRetry: true}, adapters.ErrAmbiguous
 	}
 	return adapters.OpRef{NoRetry: true, Ref: strconv.Itoa(job), Detail: "TrueNAS system/shutdown requested (" + i.Version + ")"}, nil
+}
+
+// quietServices hold no client data connections of their own, or are checked
+// by their client lists in InUse.
+var quietServices = map[string]bool{"ssh": true, "ups": true, "snmp": true, "smartd": true, "nfs": true, "iscsitarget": true}
+
+// InUse lists everything that uses the NAS or runs on it. The REST API has no
+// session list for SMB, so a running SMB service counts as in use. Anything
+// that cannot be read is an error, never "idle".
+func (Adapter) InUse(ctx context.Context, t adapters.Target) ([]string, error) {
+	var out []string
+	var jobs []struct {
+		Method string `json:"method"`
+	}
+	if err := call(ctx, t, http.MethodGet, "/core/get_jobs?state=RUNNING", nil, &jobs); err != nil {
+		return nil, err
+	}
+	for _, j := range jobs {
+		out = append(out, "running job "+j.Method)
+	}
+	var services []struct {
+		Service string `json:"service"`
+		State   string `json:"state"`
+	}
+	if err := call(ctx, t, http.MethodGet, "/service", nil, &services); err != nil {
+		return nil, err
+	}
+	if len(services) == 0 {
+		return nil, errors.New("missing TrueNAS service list")
+	}
+	for _, s := range services {
+		switch {
+		case s.State == "STOPPED" || quietServices[s.Service]:
+		case s.Service == "cifs":
+			out = append(out, "SMB sharing is on and its sessions cannot be ruled out")
+		default:
+			out = append(out, "service "+s.Service)
+		}
+	}
+	for path, name := range map[string]string{"/nfs/client_count": "NFS", "/iscsi/global/client_count": "iSCSI"} {
+		n := -1
+		if err := call(ctx, t, http.MethodGet, path, nil, &n); err != nil {
+			return nil, err
+		}
+		if n != 0 {
+			out = append(out, fmt.Sprintf("%d %s clients", n, name))
+		}
+	}
+	// The REST API answers with a different state field for each kind.
+	for path, name := range map[string]string{"/app": "app", "/vm": "VM", "/virt/instance": "container"} {
+		var rows []struct {
+			Name   string          `json:"name"`
+			State  string          `json:"state"`
+			Status json.RawMessage `json:"status"`
+		}
+		if err := call(ctx, t, http.MethodGet, path, nil, &rows); err != nil {
+			return nil, err
+		}
+		running := 0
+		for _, r := range rows {
+			state := strings.ToUpper(r.State + string(r.Status))
+			if !strings.Contains(state, "STOPPED") || strings.Contains(state, "RUNNING") {
+				running++
+			}
+		}
+		if running > 0 {
+			out = append(out, fmt.Sprintf("%d running %ss", running, name))
+		}
+	}
+	sort.Strings(out)
+	return out, nil
 }
 
 func major(v string) int {

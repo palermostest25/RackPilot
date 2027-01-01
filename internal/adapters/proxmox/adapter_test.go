@@ -292,3 +292,89 @@ func TestMismatchedTaskCannotBeAdoptedOrRetried(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// ACPI for VMs and the init of a container both go through status/shutdown
+// with forceStop=0 (asserted by the fixture). Neither needs a guest agent.
+func TestGracefulShutdownNeedsNoAgent(t *testing.T) {
+	a, p, target := fixture(t)
+	g := GuestAdapter{p}
+	a.set("/nodes/beta/qemu/101/config", `{"ostype":"l26"}`)
+	if op, err := g.Shutdown(t.Context(), target); err != nil || op.Ref != upid {
+		t.Fatal(op, err)
+	}
+	ct := strings.Replace(upid, "qmshutdown", "vzshutdown", 1)
+	target.System.GuestType = "lxc"
+	a.set("/cluster/resources", strings.ReplaceAll(running, "qemu", "lxc"))
+	a.set("/nodes/beta/lxc/101/config", `{"ostype":"debian"}`)
+	a.set("/nodes/beta/lxc/101/status/current", `{"status":"running"}`)
+	a.set("/nodes/beta/lxc/101/status/shutdown", fmt.Sprintf("%q", ct))
+	if op, err := g.Shutdown(t.Context(), target); err != nil || op.Ref != ct {
+		t.Fatal(op, err)
+	}
+	if a.count() != 2 {
+		t.Fatal(a.posts)
+	}
+	target.System.GuestType = "qemu" // the ID belongs to a container now
+	if _, err := g.Shutdown(t.Context(), target); !IsBlocked(err) || a.count() != 2 {
+		t.Fatal(err, a.posts)
+	}
+}
+
+func TestHostRefusalNamesGuests(t *testing.T) {
+	a, p, target := fixture(t)
+	n := NodeAdapter{p}
+	a.set("/cluster/resources", strings.Replace(running, `"vmid"`, `"name":"deploy","vmid"`, 1))
+	if err := n.CheckShutdown(t.Context(), target); !IsBlocked(err) || !strings.Contains(err.Error(), "deploy (ID 101, running)") || a.count() != 0 {
+		t.Fatal(err)
+	}
+	a.set("/cluster/resources", stopped)
+	if err := n.CheckShutdown(t.Context(), target); err != nil || a.count() != 0 {
+		t.Fatal(err, a.posts)
+	}
+}
+
+func TestCompleteInventory(t *testing.T) {
+	a, p, target := fixture(t)
+	c, err := p.Client(t.Context(), target.Integration, target.Secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CompleteInventory(t.Context(), c); err == nil {
+		t.Fatal("cluster and node lists disagree")
+	}
+	a.set("/nodes/beta/qemu", `[{"vmid":101,"status":"running"}]`)
+	a.set("/nodes/beta/qemu/101/config", `{"meta":"creation-qemu=10.1.2,ctime=17,uid=abc","smbios1":"uuid=u-1,serial=x"}`)
+	inv, err := CompleteInventory(t.Context(), c)
+	if err != nil || len(inv.Guests) != 1 || strings.Join(inv.Guests[0].Identity, " ") != "ctime=17 uid=abc uuid=u-1" {
+		t.Fatal(inv, err)
+	}
+	a.set("/access/permissions", `{"/":{"Sys.Audit":1}}`)
+	if _, err := CompleteInventory(t.Context(), c); !IsBlocked(err) {
+		t.Fatal("partial view accepted", err)
+	}
+}
+
+func TestStorageUse(t *testing.T) {
+	a, p, target := fixture(t)
+	n := NodeAdapter{p}
+	nas := []string{"nas", "192.0.2.10"}
+	if _, err := n.StorageUse(t.Context(), target, nas); err == nil {
+		t.Fatal("unreadable storage treated as unused")
+	}
+	for body, want := range map[string]string{
+		`[{"storage":"local","type":"dir","path":"/var/lib/vz"},{"storage":"old","type":"nfs","server":"192.0.2.10","disable":1}]`: "",
+		`[{"storage":"local","type":"dir","path":"/mnt/nas"}]`:                                                                     "local",
+		`[{"storage":"share","type":"cifs","server":"other.example.invalid"}]`:                                                     "share",
+		`[{"storage":"block","type":"someplugin","api":"192.0.2.10"},{"storage":"fast","type":"zfspool"}]`:                         "block",
+	} {
+		a.set("/storage", body)
+		got, err := n.StorageUse(t.Context(), target, nas)
+		if err != nil || strings.Join(got, ",") != want {
+			t.Fatal(body, got, err)
+		}
+	}
+	a.set("/storage", "[]")
+	if _, err := n.StorageUse(t.Context(), target, nas); err == nil {
+		t.Fatal("empty storage list accepted")
+	}
+}

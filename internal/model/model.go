@@ -138,10 +138,13 @@ type System struct {
 	ParentID  string     `json:"parent_id,omitempty"` // guest -> proxmox node system
 	VMID      int        `json:"vmid,omitempty"`
 	GuestType string     `json:"guest_type,omitempty"` // qemu | lxc
-	DomainID  string     `json:"domain_id"`
-	OutletIDs []string   `json:"outlet_ids"`
-	DependsOn []string   `json:"depends_on"`
-	Methods   []Method   `json:"methods"`
+	// Identity is what Proxmox keeps with this guest for life (creation time,
+	// UUID) and its last known name. Set by the guest sync, never by clients.
+	Identity  []string `json:"identity,omitempty"`
+	DomainID  string   `json:"domain_id"`
+	OutletIDs []string `json:"outlet_ids"`
+	DependsOn []string `json:"depends_on"`
+	Methods   []Method `json:"methods"`
 
 	AlwaysOn     bool `json:"always_on"`
 	Critical     bool `json:"critical"`

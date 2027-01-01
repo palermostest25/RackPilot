@@ -221,8 +221,11 @@ type Scheduler struct {
 	Suppressed func(ids []string) bool
 	Now        func() time.Time
 	Interval   time.Duration
-	lastTick   time.Time
-	mu         sync.Mutex
+	// CheckLead is how long before a shutdown its checks start.
+	CheckLead func() time.Duration
+	lastTick  time.Time
+	mu        sync.Mutex
+	checks    checkState
 }
 
 // Run ticks until ctx is done.
@@ -233,6 +236,11 @@ func (s *Scheduler) Run(ctx context.Context) {
 	}
 	t := time.NewTicker(iv)
 	defer t.Stop()
+	// Checks talk to the hypervisor and may take a while: they must never
+	// hold up the schedule or a phone that wants to skip it.
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	wg.Go(func() { s.runChecks(ctx, iv) })
 	s.Tick(ctx)
 	for {
 		select {
@@ -260,6 +268,7 @@ func (s *Scheduler) Tick(ctx context.Context) {
 		}
 	}
 	s.restoreTests(ctx, now)
+	_ = s.Ex.CloseSettled(ctx) // retried on the next tick
 	scheds, err := store.List[model.Schedule](ctx, s.St, store.KindSchedule)
 	if err != nil {
 		return
@@ -354,7 +363,11 @@ func (s *Scheduler) handleShutdown(ctx context.Context, sc model.Schedule, o Occ
 	}
 	if now.Sub(at) > catch || effectiveWake != nil && (!at.Before(*effectiveWake) || !now.Before(*effectiveWake)) {
 		_ = SetOverride(ctx, s.St, OvMissed, o.Key, now.Format(time.RFC3339), "scheduler")
-		s.Bus.Emit(ctx, events.Event{Severity: model.SevWarning, Category: "schedule.missed", Target: sc.ID, Message: fmt.Sprintf("%s: shutdown due %s was missed (controller not running); skipped instead of running late", sc.Name, at.In(s.Loc()).Format("Mon 15:04"))})
+		why := "RackPilot was not running at that time"
+		if v, ok := GetOverride(ctx, s.St, ovError, o.Key); ok {
+			why = v
+		}
+		s.Bus.Emit(ctx, events.Event{Severity: model.SevWarning, Category: "schedule.missed", Target: sc.ID, Message: fmt.Sprintf("%s shutdown at %s did not run. Everything stays on. Reason: %s.", sc.Name, at.In(s.Loc()).Format("Mon 15:04"), strings.TrimRight(why, "."))})
 		return
 	}
 	inv, err := LoadInventory(ctx, s.St)
@@ -372,7 +385,8 @@ func (s *Scheduler) handleShutdown(ctx context.Context, sc model.Schedule, o Occ
 		DryRun: !sc.Armed, OccurrenceKey: o.Key, NotBefore: at, Meta: JobMeta{ScheduleID: sc.ID, ScheduleHash: scheduleHash(sc), OutletCut: sc.OutletCut, DelayedMin: delay, EarlyFrom: earlyFrom, WakeAt: o.wakeAt, CatchUpSec: &catchSec}, PlanOpts: PlanOptions{Kind: "scheduled"}})
 	if err != nil {
 		if !errors.Is(err, ErrDuplicateOccurrence) {
-			s.Bus.Emit(ctx, events.Event{Severity: model.SevWarning, Category: "schedule.error", Target: sc.ID, Message: sc.Name + ": could not create job: " + err.Error()})
+			_ = SetOverride(ctx, s.St, ovError, o.Key, err.Error(), "scheduler")
+			s.alert(ctx, o.Key, err.Error(), events.Event{Severity: model.SevWarning, Category: "schedule.error", Target: sc.ID, Message: fmt.Sprintf("%s shutdown at %s cannot be planned yet. RackPilot keeps trying. Reason: %s.", sc.Name, at.In(s.Loc()).Format("15:04"), strings.TrimRight(err.Error(), "."))})
 		}
 		return
 	}
@@ -435,6 +449,9 @@ func (s *Scheduler) handleStartup(ctx context.Context, sc model.Schedule, o Occu
 	}
 	if len(wake.Targets) == 0 && len(wake.Outlets) == 0 {
 		_ = SetOverride(ctx, s.St, OvSkip, o.Key, "nothing to restore", "scheduler")
+		if full.State == JobBlocked || full.State == JobFailed {
+			s.Bus.Emit(ctx, events.Event{Severity: model.SevNotice, Category: "schedule.recovery", Target: sc.ID, JobID: full.ID, Message: "Nothing needed starting this morning. Last night's shutdown did not turn anything off."})
+		}
 		return
 	}
 	wake.Reason = "schedule " + sc.Name + " wake"
@@ -444,7 +461,7 @@ func (s *Scheduler) handleStartup(ctx context.Context, sc model.Schedule, o Occu
 	wake.Meta.ScheduleHash = scheduleHash(sc)
 	_, err = s.Ex.Create(ctx, wake)
 	if err != nil && !errors.Is(err, ErrDuplicateOccurrence) {
-		s.Bus.Emit(ctx, events.Event{Severity: model.SevWarning, Category: "schedule.error", Target: sc.ID, Message: sc.Name + ": could not create startup job: " + err.Error()})
+		s.alert(ctx, o.Key, err.Error(), events.Event{Severity: model.SevWarning, Category: "schedule.error", Target: sc.ID, Message: fmt.Sprintf("%s startup at %s has not started. RackPilot keeps trying. Reason: %s.", sc.Name, o.At.In(s.Loc()).Format("15:04"), strings.TrimRight(err.Error(), "."))})
 	}
 }
 

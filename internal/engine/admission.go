@@ -78,47 +78,10 @@ func (e *Executor) Create(ctx context.Context, spec JobSpec) (*Job, error) {
 		return nil, errors.New("test plan changed or disarmed")
 	}
 	var supersede []string
+	var settled []*Job
 	if !dry {
-		active, err := queryJobs(ctx, e.St, "WHERE state IN ('pending','running','blocked') AND dry_run=0")
-		if err != nil {
+		if supersede, settled, err = e.admit(ctx, inv, plan, spec); err != nil {
 			return nil, err
-		}
-		scope := map[string]bool{}
-		for _, step := range plan.Steps {
-			scope[step.SystemID] = true
-			if step.Action == ActOutletOn || step.Action == ActOutletOff {
-				for _, l := range inv.LoadsOn(step.SystemID) {
-					scope[l] = true
-				}
-			}
-		}
-		for _, a := range active {
-			full, err := LoadJob(ctx, e.St, a.ID)
-			if err != nil {
-				return nil, err
-			}
-			conflict := false
-			for _, st := range full.Steps {
-				if st.Terminal() && a.State == JobBlocked && (a.ID == spec.Meta.ParentJobID || st.State == StepSkipped || st.State == StepAborted) {
-					continue
-				}
-				overlap := scope[st.SystemID]
-				if st.Action == ActOutletOff || st.Action == ActOutletOn {
-					for _, l := range inv.LoadsOn(st.SystemID) {
-						overlap = overlap || scope[l]
-					}
-				}
-				if !overlap {
-					continue
-				}
-				if a.Priority >= spec.Priority || (a.Kind != spec.Kind && spec.Priority < PrioOutage) || (!st.Terminal() && st.State != StepPending) {
-					return nil, fmt.Errorf("%w: %s job %s for %s", ErrConflict, a.Kind, a.ID, st.Name)
-				}
-				conflict = true
-			}
-			if conflict {
-				supersede = append(supersede, a.ID)
-			}
 		}
 	}
 	spec.Meta.IncludePaused = spec.PlanOpts.IncludePaused
@@ -132,19 +95,16 @@ func (e *Executor) Create(ctx context.Context, spec JobSpec) (*Job, error) {
 	if !spec.NotBefore.IsZero() && spec.NotBefore.After(now) {
 		j.State = JobPending
 	}
-	for _, ps := range plan.Steps {
-		st := Step{JobID: j.ID, Idx: ps.Idx, Stage: ps.Stage, SystemID: ps.SystemID, Name: ps.Name, Action: ps.Action, State: StepPending, MaxAttempts: ps.MaxAttempts, Depends: ps.Depends, TimeoutSec: ps.TimeoutSec}
-		if st.MaxAttempts <= 0 {
-			st.MaxAttempts = 1
-		}
-		if ps.Blocked != "" {
-			st.State, st.BlockedBy = StepBlocked, ps.Blocked
-		}
-		j.Steps = append(j.Steps, st)
-	}
+	j.Steps = plan.jobSteps(j.ID)
 	j.Meta.InventoryHash = inventoryHash(inv, j)
 	if err := InsertJob(ctx, e.St, j); err != nil {
 		return nil, err
+	}
+	for _, old := range settled {
+		if err := e.closeSettled(ctx, old, "a new "+j.Kind+" replaces it"); err != nil {
+			_ = SetJobState(ctx, e.St, j.ID, JobCancelled, "failed to close previous job", nil, nil)
+			return nil, err
+		}
 	}
 	for _, id := range supersede {
 		if err := e.abortPending(ctx, id, "superseded by higher-priority job "+j.ID); err != nil {
@@ -161,4 +121,17 @@ func (e *Executor) Create(ctx context.Context, spec JobSpec) (*Job, error) {
 		Detail:  map[string]any{"steps": len(j.Steps), "excluded": len(plan.Excluded), "not_before": spec.NotBefore, "plan": plan.Describe()}})
 	e.launch(j.ID)
 	return j, nil
+}
+
+// jobSteps turns a plan into the durable steps of a job.
+func (p *Plan) jobSteps(jobID string) []Step {
+	var out []Step
+	for _, ps := range p.Steps {
+		st := Step{JobID: jobID, Idx: ps.Idx, Stage: ps.Stage, SystemID: ps.SystemID, Name: ps.Name, Action: ps.Action, State: StepPending, MaxAttempts: max(ps.MaxAttempts, 1), Depends: ps.Depends, TimeoutSec: ps.TimeoutSec}
+		if ps.Blocked != "" {
+			st.State, st.BlockedBy = StepBlocked, ps.Blocked
+		}
+		out = append(out, st)
+	}
+	return out
 }

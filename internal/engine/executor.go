@@ -43,6 +43,11 @@ type Config struct {
 	ReadinessTimeout     time.Duration
 	MaxParallel          int
 	ContinueIndependent  bool
+	// HostTaskWait is how long a due shutdown waits for a running host task,
+	// such as a backup, before it gives up.
+	HostTaskWait time.Duration
+	// IdleNAS lets a NAS shut down when its host stays on and nothing uses it.
+	IdleNAS bool
 }
 
 // Executor runs jobs durably.
@@ -62,6 +67,8 @@ type Executor struct {
 	Suppressed       func(ids []string) bool
 	MainsOK          func(model.Domain) bool
 	WarningDelivered func(ctx context.Context, jobID string) bool
+	// Guests reconciles registered guests with the hypervisor.
+	Guests SyncGuests
 
 	// Serialize admission, operator changes and intent commits. Never hold
 	// this lock across a power command.
@@ -225,7 +232,8 @@ func (e *Executor) sleep(ctx context.Context, id string, d time.Duration) {
 
 func (e *Executor) run(ctx context.Context, id string) {
 	var lastIssue time.Time
-	checkedTasks := false
+	checkedTasks, waited, replans := false, false, 0
+	current := false
 	for ctx.Err() == nil {
 		cfg := e.Cfg()
 		if cfg.PollInterval <= 0 {
@@ -247,9 +255,22 @@ func (e *Executor) run(ctx context.Context, id string) {
 				e.sleep(ctx, id, wait)
 				continue
 			}
+			sync := !j.DryRun && j.Kind == "shutdown" && j.Meta.ScheduleID != "" && !j.Meta.TestRun && e.Guests != nil
+			if sync && !current {
+				current = true
+				replans++
+				e.replan(ctx, id)
+				continue
+			}
 			// Re-evaluate after suspend or an NTP correction. Serialize the
 			// transition with delay, advance and cancel.
 			e.control.Lock()
+			if sync && replans < 3 && !e.planCurrent(ctx, j) {
+				// The guest list changed between planning and this lock.
+				e.control.Unlock()
+				current = false
+				continue
+			}
 			now := e.Now()
 			state, summary, finished := JobRunning, "", int64(0)
 			if j.Kind == "shutdown" && j.Meta.CatchUpSec != nil {
@@ -288,6 +309,14 @@ func (e *Executor) run(ctx context.Context, id string) {
 				if ctx.Err() != nil {
 					return
 				}
+				if !j.Meta.TestRun && e.Now().Sub(j.NotBefore) < cfg.HostTaskWait {
+					if !waited {
+						waited = true
+						e.Bus.Emit(ctx, events.Event{Severity: model.SevWarning, Category: "job.waiting", JobID: id, Message: fmt.Sprintf("Shutdown is waiting up to %d min before stopping any guest. %s", int(cfg.HostTaskWait.Minutes()), err)})
+					}
+					e.sleep(ctx, id, cfg.PollInterval*2)
+					continue
+				}
 				e.control.Lock()
 				current, loadErr := LoadJob(ctx, e.St, id)
 				if loadErr == nil && current.State == JobRunning && !current.Meta.Stopping {
@@ -302,6 +331,7 @@ func (e *Executor) run(ctx context.Context, id string) {
 			checkedTasks = true
 		}
 		e.tick(ctx, j, inv, cfg, &lastIssue)
+		e.releaseNAS(ctx, id, cfg)
 		if done := e.finishIfDone(ctx, id); done {
 			return
 		}
@@ -346,6 +376,9 @@ func (e *Executor) tick(ctx context.Context, j *Job, inv *Inventory, cfg Config,
 			}
 			ready, blockedBy := true, ""
 			for _, d := range s.Depends {
+				if s.Override && s.Action == ActShutdown {
+					break // an idle NAS: proven again right before the request
+				}
 				ds := byIdx[d]
 				if ds == nil {
 					ready, blockedBy = false, "missing dependency"

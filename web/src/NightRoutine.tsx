@@ -34,6 +34,61 @@ function GuestStatus({ data, guests }: { data: any; guests: any[] }) {
   );
 }
 
+// What the next shutdown would do, and what would hold it up.
+function NextCheck({ data, rule, refresh }: Props & { rule: any }) {
+  const zone = rule.timezone || data.settings["general.timezone"];
+  const check = data.checks?.[rule.id];
+  const problems = check?.blockers ?? [];
+  return (
+    <div
+      className={"notice stack" + (problems.length ? " warn" : "")}
+      aria-label="Next shutdown check"
+    >
+      <div className="between">
+        <strong>
+          {!check
+            ? "Not checked yet"
+            : problems.length
+              ? problems.length +
+                (problems.length === 1 ? " problem" : " problems") +
+                " before the next shutdown"
+              : "Ready for the next shutdown"}
+        </strong>
+        {operator(data) && (
+          <Action
+            run={async () => {
+              await api("check", { schedule: rule.id });
+              refresh();
+            }}
+          >
+            Check now
+          </Action>
+        )}
+      </div>
+      {problems.map((b: any, i: number) => (
+        <p key={i}>
+          <strong>
+            {b.name}
+            {b.vmid ? " (ID " + b.vmid + ")" : ""}
+          </strong>{" "}
+          {b.reason}.
+          {b.hosts?.length > 0 && " Would stay on: " + b.hosts.join(", ") + "."}
+          {b.action && " To fix: " + b.action + "."}
+        </p>
+      ))}
+      {check && (
+        <small>
+          {check.systems.length} systems turn off
+          {check.excluded.length > 0 &&
+            " · " + check.excluded.length + " left out"}{" "}
+          · checked {when(check.checked_at, zone)}
+        </small>
+      )}
+      {check?.changes?.length > 0 && <small>{check.changes.join(" · ")}</small>}
+    </div>
+  );
+}
+
 export function DirectRoutine({ data, rule, refresh }: Props & { rule: any }) {
   const [editing, edit] = useState(false);
   const zone = rule.timezone || data.settings["general.timezone"];
@@ -151,6 +206,7 @@ export function DirectRoutine({ data, rule, refresh }: Props & { rule: any }) {
             )}
           </div>
         )}
+        {live && <NextCheck data={data} rule={rule} refresh={refresh} />}
         {problem && (
           <div className="notice warn">
             <strong>

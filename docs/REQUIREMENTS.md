@@ -129,6 +129,11 @@ Hardware status refers to end-to-end power operations. A read-only connection ch
 | Local-timezone occurrences, cross-midnight, DST, timezone change | `internal/engine/schedule.go` | `TestCrossMidnightPairing`, `TestDSTTransitionsOneOccurrencePerDate`, `TestTimezoneChangeAndExceptions`, `TestDSTOffsetsAndSkippedMidnight` | tested |
 | Warning, skip, delay (bounded), no duplicates | same | `TestSchedulerWarningSkipAndNoDuplicates`, `TestSchedulerDelayAndMaxDelay` | tested |
 | Missed occurrences skipped outside catch-up; none before activation | same | `TestSchedulerMissedOutsideCatchUp`, `TestMissedScheduledJobIsSkipped`, `TestSchedulerIgnoresOccurrencesBeforeActiveSince` | tested |
+| Guests follow Proxmox: new, deleted, reused, renamed and moved guests, before the warning and at execution; owner exclusions kept; fails closed on a partial view | `internal/fleet/sync.go`, `engine/reconcile.go replan` | `TestNewGuestsJoinTheShutdown`, `TestDeletedAndReusedIDs`, `TestExistingEntriesAreAdopted`, `TestSyncFailsClosed`, `TestNightIncludesNewGuests`, `TestInventoryOnlyChangesWhileIdle` | tested |
+| An unfinished night never blocks a later one; jobs with a command in flight still do; history kept | `engine/settle.go` | `TestStaleJobDoesNotBlockLaterNights`, `TestActiveJobStillConflictsAndAlertsOnce` | tested |
+| A late guest or a finished backup lets the night complete; nothing is forced | `engine/reconcile.go followUp`, `engine/executor.go` | `TestLateGuestFinishesTheNight`, `TestRefusedHostRetriedOnlyWhenReady`, `TestShutdownWaitsForHostTask` | tested |
+| NAS shuts down without its host only when proven unused (`automation.idle_nas_shutdown`) | `engine/reconcile.go nasIdle`, `adapters/truenas InUse`, `adapters/proxmox StorageUse` | `TestNASAloneOnlyWhenProvenIdle`, `TestInUse`, `TestStorageUse` | simulated, **hw** |
+| Checks before the shutdown: locks, HA, ACPI, tasks, exclusions, open jobs, host connections; read-only | `engine/check.go`, `web/src/NightRoutine.tsx` | `TestChecksAlertEarlyOnceAndEscalate`, `TestCheckReportsUnreadableInventory`, `TestGuestProblemsAreExplained`, Playwright | tested |
 | Precedence: UPS safety > schedule; opposing jobs refused | `engine/guards.go` | `TestOpposingJobRefused`, `TestAdmissionCoversImplicitGuestsAndUnrelatedJobs`, `TestScheduleSafetyAtDispatch` | tested |
 | DAG ordering, cycles, control plane never planned | `engine/dag.go`, `plan.go` | `TestCycleDetection`, `TestPlanOrderProperty`, `TestControlPlaneNeverPlanned` | tested |
 | Durable steps; `issuing` at crash → `unknown`, never replayed | `engine/executor.go`, `jobs.go` | `TestRestartReconcilesWithoutResending`, `TestFailedIntentNeverSends`, `TestInterlockDuringObservation` | tested |
@@ -145,6 +150,7 @@ Hardware status refers to end-to-end power operations. A read-only connection ch
 | Webhook with HMAC signature | same | `TestWebhookIsSignedAndCarriesNoSecret` | tested |
 | SMTP (implicit TLS) | same | `TestSMTPImplicitTLSWithAuth` | tested |
 | Routing by severity, event, group; quiet hours with bypass; cooldown | same | `TestQuietHoursAndSeverityRouting` | tested |
+| One alert per problem and night with name, reason, affected hosts and action; escalation; recovery result; addresses and secrets removed | `internal/insights/notify.go`, `routing.go public` | `TestBlockerAlertsNameTheProblem`, `TestBlockedAndRecoveredNightMessages` | tested |
 | Delivery history, failure alert, fallback channel | same | `TestFailedDeliveryIsRecordedAndAlerted` | tested |
 | Phone actions: single-use, hashed, expiring, scoped, no cookies or CORS, nothing dangerous | `internal/insights/actions.go` | `TestPhoneActionTokensAreSingleUseAndExpire` | tested |
 | Gotify, Telegram, Discord | — | — | unsupported: optional in the spec. Use the signed webhook |
